@@ -149,8 +149,14 @@ void on_friend_push(uint8_t type, const char* name) {
 void init_items() {
     if (!menu_items().empty()) return;
     add("VIDEO", "fps_cap", "FRAME LIMIT", Kind::Choice, "AUTO", {"AUTO", "30", "45", "60", "90", "120", "UNLIMITED"});
-    add("VIDEO", "resolution", "OUTPUT RESOLUTION", Kind::Choice, "720P", {"720P", "1080P"});
+#ifdef __PROSPERO__
+    // PS5: a TV, and a GPU with room to spare: 1080p out, drawn at 1.5x (1620 lines) and scaled down.
+    add("VIDEO", "resolution", "OUTPUT RESOLUTION", Kind::Choice, "2160P", {"720P", "1080P", "2160P"});
     add("VIDEO", "render_scale", "RENDER SCALE (VULKAN)", Kind::Choice, "1X", {"0.5X", "0.67X", "0.75X", "1X", "1.5X", "2X", "3X"});
+#else
+    add("VIDEO", "resolution", "OUTPUT RESOLUTION", Kind::Choice, "720P", {"720P", "1080P", "2160P"});
+    add("VIDEO", "render_scale", "RENDER SCALE (VULKAN)", Kind::Choice, "1X", {"0.5X", "0.67X", "0.75X", "1X", "1.5X", "2X", "3X"});
+#endif
     add("VIDEO", "upscaler", "UPSCALER (UNDER 1X)", Kind::Choice, "FSR 1.0", {"BILINEAR", "FSR 1.0"});
     add("VIDEO", "fsr_sharp", "FSR SHARPNESS", Kind::Choice, "MEDIUM", {"SOFT", "MEDIUM", "SHARP"});
     add("VIDEO", "fullscreen", "FULLSCREEN (ALT+ENTER)", Kind::Toggle, "OFF");
@@ -192,6 +198,7 @@ void init_items() {
     add("ACCOUNT", "tmp_email", "EMAIL (OPTIONAL)", Kind::Text, "");
     add("ACCOUNT", "cmd_register", "REGISTER (OPENS WEBSITE)", Kind::Command, "");
     add("ACCOUNT", "cmd_login", "SIGN IN", Kind::Command, "");
+    add("ACCOUNT", "cmd_link", "SIGN IN WITH CODE (PHONE)", Kind::Command, "");
     add("ACCOUNT", "cmd_logout", "SIGN OUT", Kind::Command, "");
     add("ACCOUNT", "tmp_newpw", "NEW PASSWORD", Kind::Secret, "");
     add("ACCOUNT", "cmd_changepw", "CHANGE PASSWORD", Kind::Command, "");
@@ -308,7 +315,7 @@ void init_items() {
         {"CONTROLS/SHOULDERS", {"key_l1", "key_r1", "key_l2", "key_r2", "key_l3", "key_r3"}},
         {"ONLINE", {"online", "name", "page_account", "page_friends", "page_connection"}},
         {"ONLINE/CONNECTION", {"server", "p2p_port"}},
-        {"ONLINE/ACCOUNT", {"acct_status", "tmp_name", "tmp_pw", "cmd_login", "cmd_register", "cmd_logout", "tmp_newpw", "cmd_changepw"}},
+        {"ONLINE/ACCOUNT", {"acct_status", "cmd_link", "tmp_name", "tmp_pw", "cmd_login", "cmd_register", "cmd_logout", "tmp_newpw", "cmd_changepw"}},
 #ifdef FP_DEBUG_MENU
         {"TOOLS/SELFTEST", {"test_scenario", "test_duration", "test_start", "test_stop", "test_report"}},
         {"TOOLS", {"ai_control", "page_ai", "page_selftest", "act_freecam", "page_cheats", "page_classes", "page_resources", "page_simulation", "page_diagnostics"}},
@@ -416,7 +423,7 @@ void apply_live() {
         // render targets relative to them so 1X follows the selected output size.
         const char* native_res = std::getenv("PS3_VIDEO_RES");
         const float native_height = native_res && !std::strcmp(native_res, "1080") ? 1080.f : 720.f;
-        const float output_height = on_value("resolution", "1080P") ? 1080.f : 720.f;
+        const float output_height = (float)fp::settings_output_height();
         rsx_vulkan_backend_set_render_scale((float)std::atof(rs->value.c_str()) * output_height / native_height, on_value("upscaler", "FSR 1.0"),
                                             sh == "SOFT" ? 1.0f : sh == "SHARP" ? 0.0f : 0.25f);
     }
@@ -429,8 +436,8 @@ void apply_live() {
 }
 
 bool apply_resolution() {
-    const bool hd = on_value("resolution", "1080P");
-    return fp_backend_set_output_size(hd ? 1920 : 1280, hd ? 1080 : 720) == 0;
+    const int h = fp::settings_output_height();
+    return fp_backend_set_output_size(h * 16 / 9, h) == 0;
 }
 
 bool pending_fullscreen = false;
@@ -484,6 +491,9 @@ std::string error_text(int code) {
     case 18: return "TOO MANY TRIES, WAIT A MINUTE";
     case 19: return "SIGN IN FIRST";
     case 20: return "CONFIRM YOUR EMAIL FIRST";
+    case 21: return "WAITING FOR YOUR PHONE";
+    case 22: return "CODE EXPIRED. GET A NEW ONE";
+    case 23: return "THIS SERVER HAS NO CODE SIGN-IN";
     default: return "SERVER ERROR " + std::to_string(code);
     }
 }
@@ -593,10 +603,79 @@ bool network_start(const std::string& label, std::function<std::function<void()>
     } catch(...) { notice="COULD NOT START REQUEST. TRY AGAIN"; dirty=true; return false; }
     notice=label; dirty=true; return true;
 }
+// ---- Signing in with a code (psnr device link) ----
+// The server hands out a short code and a secret; the player opens the page on a phone (or scans the QR code), signs in and
+// approves; polling with the secret then returns a token, which goes through signed_in() like a password sign-in.
+struct LinkState { bool active=false; np_link_code code{}; long long expires_ms=0,next_poll_ms=0,seen_ms=0; };
+LinkState g_link;
+long long link_now() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+std::string link_device_label() {
+#if defined(__PROSPERO__)
+    const char* what = "PS5";
+#elif defined(__ANDROID__)
+    const char* what = "Android";
+#elif defined(__APPLE__) && TARGET_OS_IOS
+    const char* what = "iPhone or iPad";
+#elif defined(__APPLE__)
+    const char* what = "Mac";
+#elif defined(_WIN32)
+    const char* what = "Windows PC";
+#else
+    const char* what = std::getenv("SteamDeck") ? "Steam Deck" : "Linux PC";
+#endif
+    return std::string(what) + " - Fat Princess";
+}
+void link_cancel() { g_link = LinkState{}; dirty = true; }
+void link_start() {
+    const std::string device = link_device_label();
+    network_start("GETTING A SIGN-IN CODE",[device]() -> std::function<void()> {
+        np_link_code code{};
+        const int rc = np_link_start(device.c_str(), &code);
+        return [rc, code] {
+            if (rc) { notice = error_text(rc); return; }
+            const long long now = link_now();
+            g_link.active = true; g_link.code = code;
+            g_link.expires_ms = now + (long long)code.lifetime_s * 1000;
+            g_link.next_poll_ms = now + (long long)code.interval_s * 1000;
+            g_link.seen_ms = now;
+            notice = std::string("CODE ") + code.code;
+            std::fprintf(stderr, "[fp-account] sign-in code %s (%s)\n", code.code, code.url);
+        };
+    });
+}
+void link_tick() {
+    if (!g_link.active) return;
+    const long long now = link_now();
+    if (now >= g_link.expires_ms) { link_cancel(); notice = error_text(22); return; }
+    if (is_open) g_link.seen_ms = now;
+    if (now - g_link.seen_ms > 4000) { link_cancel(); return; }   // the Account page went away: stop showing the code
+    if (network_busy() || now < g_link.next_poll_ms) return;
+    g_link.next_poll_ms = now + (long long)g_link.code.interval_s * 1000;
+    const std::string secret = g_link.code.secret;
+    auto& work = network_work();   // quietly: no notice change for every poll
+    try {
+        work.label = "WAITING FOR YOUR PHONE";
+        work.result = std::async(std::launch::async, [secret]() -> std::function<void()> {
+            char token[160] = {}, name[17] = {};
+            const int rc = np_link_poll(secret.c_str(), token, sizeof token, name);
+            const std::string tok = token, who = name;
+            return [rc, tok, who] {
+                if (!g_link.active) return;
+                if (rc == 0) {
+                    link_cancel();
+                    signed_in(who, tok);
+                    if (!restart_planned()) notice = "SIGNED IN AS " + who;
+                } else if (rc == PSNR_E_LINK_EXPIRED) { link_cancel(); notice = error_text(22); }
+                // pending, or the server briefly unreachable: ask again after the interval
+            };
+        });
+    } catch (...) {}
+}
 void account_command(const std::string& id) {
     if(network_busy()) { notice="WAIT FOR THE CURRENT REQUEST"; return; }
     if(id=="cmd_logout") { sign_out(); notice="SIGNED OUT"; return; }
     set_env("PSNR_SERVER",find("server")->value);
+    if(id=="cmd_link") { if(g_link.active) { notice=std::string("CODE ")+g_link.code.code; return; } link_start(); return; }
     const std::string name=find("tmp_name")->value, pw=find("tmp_pw")->value;
     const std::string email=find("tmp_email")->value, user=account_name(), neu=find("tmp_newpw")->value;
     if(id=="cmd_register" && !std::getenv("FP_ACCOUNT_AUTO")) {   // sign-up is the web page: email link and captcha
@@ -918,7 +997,7 @@ std::string disabled_reason(const Item& it) {
     if ((id == "voice_volume" || id == "mic_gain" || id == "mic_mode") && !on("voice")) return "TURN ON VOICE CHAT TO ADJUST THIS";
     if (id == "acct_status") return "";
     if ((id == "cmd_logout" || id == "cmd_changepw" || id == "tmp_newpw") && account_name().empty()) return "SIGN IN FIRST";
-    if ((id == "cmd_login" || id == "cmd_register") && !account_name().empty()) return "ALREADY SIGNED IN";
+    if ((id == "cmd_login" || id == "cmd_register" || id == "cmd_link") && !account_name().empty()) return "ALREADY SIGNED IN";
     return "";
 }
 
@@ -1769,7 +1848,7 @@ bool settings_text_set(const char* id, const std::string& value) {   // tests an
 }
 bool settings_command(const char* id) {
     init_items();
-    if (!id || (std::strcmp(id, "cmd_login") && std::strcmp(id, "cmd_register") && std::strcmp(id, "cmd_logout"))) return false;
+    if (!id || (std::strcmp(id, "cmd_login") && std::strcmp(id, "cmd_register") && std::strcmp(id, "cmd_logout") && std::strcmp(id, "cmd_link"))) return false;
     account_command(id);
     return true;
 }
@@ -1789,6 +1868,22 @@ void settings_online_prepare() {
     std::printf("[fp-menu] online prepared for %s\n", account_name().c_str());
 }
 std::string settings_notice() { return notice; }
+bool settings_link_active() { return g_link.active; }
+void settings_link_seen() { if (g_link.active) g_link.seen_ms = link_now(); }
+LinkCardView settings_link_view() {
+    LinkCardView v;
+    if (!g_link.active) return v;
+    v.code = g_link.code.code;
+    std::string page = g_link.code.url;
+    for (const char* scheme : {"https://", "http://"}) if (page.rfind(scheme, 0) == 0) page = page.substr(std::strlen(scheme));
+    v.page = page;
+    std::string bare = v.code;
+    bare.erase(std::remove(bare.begin(), bare.end(), '-'), bare.end());
+    v.qr = std::string(g_link.code.url) + "?c=" + bare;
+    v.seconds_left = int((g_link.expires_ms - link_now()) / 1000);
+    v.status = network_busy() ? "Checking..." : "Waiting for your phone";
+    return v;
+}
 bool settings_busy() { return network_busy(); }
 bool settings_open_url(const char* id, const std::string& query) {
     init_items();
@@ -1832,6 +1927,7 @@ bool settings_menu_frame(std::string& panel) {
     }
 #endif
     network_poll();
+    link_tick();
     static bool open_from_env = std::getenv("FP_SETTINGS_OPEN") != nullptr;
     if (open_from_env) { open_from_env = false; if (!is_open) settings_menu_toggle(); }
     // Headless tests: FP_MENU_TAB=ACCOUNT shows that tab when the menu opens; FP_ACCOUNT_AUTO=register|login,name,password
@@ -2056,3 +2152,9 @@ extern "C" void fp_osk_close(void) {
     std::lock_guard<std::mutex> lock(osk.mutex);
     if (osk.active || osk.requested) osk.closed_by_guest = true;
 }
+
+int fp::settings_output_height() {
+    const std::string r = fp::settings_get("resolution");
+    return r == "2160P" ? 2160 : r == "1080P" ? 1080 : 720;
+}
+float fp::settings_output_ui_scale() { return (float)fp::settings_output_height() / 720.f; }

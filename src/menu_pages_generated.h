@@ -904,11 +904,37 @@ set CommandLoseFocus "playSound MenuSelect"
 set CommandPress "echo fp cmd login"
 set CommandPress "playSound MenuChoose"
 add MenuObject
+set Name MenuFpAccountCode
+set AutoSizing mainBoxes
+set Texture menus\MenuTextBoxes
+set Coords "576 86 416 83" CoordsFocused "578 2 416 83"
+set Focus 9113 FocusUp 9112 FocusDown 9114
+set Layer 2
+set RenderCB _DrawUText
+set RenderCBExcludesDefaultRender 0
+set DrawWhenFocused MenuMainArrow DrawWhenFocusedOffset "-60 0 0"
+set RenderCB_DX 0 RenderCB_DY 0
+set RenderCB_FontName FatPrincessBold
+set RenderCB_RGBColor "1.00 0.89 0.46" RenderCB_RGBColorFocused "1 1 1"
+set RenderCB_FontScale 1.0
+set RenderCB_Offset "20 12" RenderCB_OffsetFocused "18 10"
+set RenderCB_Text FpAcctCode
+set RenderCB_FloatArg 2000.0
+set CommandPress "log Press_MenuFpAccountCode"
+set CommandCancel "log Cancel_MenuFpAccountCode"
+set CommandGetFocus "sym set MenuMemoryFpAccount MenuFpAccountCode"
+set CommandGetFocus "sym set MenuMemoryGlobal MenuFpAccountCode"
+set CommandCancel "gameUI focusName DummyObject"
+set CommandCancel "menuCmd FpCancelAccount"
+set CommandLoseFocus "playSound MenuSelect"
+set CommandPress "echo fp cmd link"
+set CommandPress "playSound MenuChoose"
+add MenuObject
 set Name MenuFpAccountRegister
 set AutoSizing mainBoxes
 set Texture menus\MenuTextBoxes
 set Coords "576 86 416 83" CoordsFocused "578 2 416 83"
-set Focus 9113 FocusUp 9112
+set Focus 9114 FocusUp 9113
 set Layer 2
 set RenderCB _DrawUText
 set RenderCBExcludesDefaultRender 0
@@ -947,15 +973,16 @@ set DisabledAlpha 1.0
 add MenuObject
 set Name MenuFpAccountMaster
 set ContainerOnly 1
-set Coords "0 0 768 612"
+set Coords "0 0 768 702"
 set Child "MenuFpAccountLabel -30 10"
 set Child "MenuFpAccountName 0 100"
 set Child "MenuFpAccountNameValue 437 100"
 set Child "MenuFpAccountPassword 0 190"
 set Child "MenuFpAccountPasswordValue 437 190"
 set Child "MenuFpAccountSignIn 0 280"
-set Child "MenuFpAccountRegister 0 370"
-set Child "MenuFpAccountNote 0 460"
+set Child "MenuFpAccountCode 0 370"
+set Child "MenuFpAccountRegister 0 460"
+set Child "MenuFpAccountNote 0 550"
 set Anchor Center
 add MenuObject
 set Name MenuFpAccountinLabel
@@ -1019,7 +1046,8 @@ set Coords "576 86 416 83" CoordsFocused "578 2 416 83"
 set Focus 9121 FocusUp 9120
 set Layer 2
 set RenderCB _DrawUText
-set RenderCBExcludesDefaultRender 0
+set RenderCBExcludesDefaultRende)FPM"
+R"FPM(r 0
 set DrawWhenFocused MenuMainArrow DrawWhenFocusedOffset "-60 0 0"
 set RenderCB_DX 0 RenderCB_DY 0
 set RenderCB_FontName FatPrincessBold
@@ -1046,8 +1074,7 @@ set RenderCB _DrawText
 set RenderCBExcludesDefaultRender 0
 set RenderCB_DX 0 RenderCB_DY 0
 set RenderCB_FontName FatPrincessBold
-set)FPM"
-R"FPM( RenderCB_RGBColor "1.00 0.89 0.46" RenderCB_RGBColorFocused "1 1 1"
+set RenderCB_RGBColor "1.00 0.89 0.46" RenderCB_RGBColorFocused "1 1 1"
 set RenderCB_FontScale 1.0
 set RenderCB_Offset "20 12" RenderCB_OffsetFocused "18 10"
 set RenderCB_ConsoleSymbol FpV_acct_note
@@ -1183,7 +1210,8 @@ set RenderCB_FloatArg 2000.0
 add MenuObject
 set Name MenuFpGraphicsVSync
 set AutoSizing mainBoxes
-set Texture menus\MenuTextBoxes
+set Texture menus\Menu)FPM"
+R"FPM(TextBoxes
 set Coords "576 86 416 83" CoordsFocused "578 2 416 83"
 set Focus 9140 FocusDown 9141
 set Layer 2
@@ -1208,8 +1236,7 @@ set CommandPress "echo fp cycle vsync 1"
 set CommandFocusRight "echo fp cycle vsync 1"
 set CommandFocusLeft "echo fp cycle vsync -1"
 set CommandFocusLeft "playSound MenuSelect"
-set CommandFocusRight "playSou)FPM"
-R"FPM(nd MenuSelect"
+set CommandFocusRight "playSound MenuSelect"
 set CommandPress "playSound MenuChoose"
 add MenuObject
 set Name MenuFpGraphicsVSyncValue
@@ -1334,7 +1361,8 @@ set RenderCB_FontName FatPrincessBold
 set RenderCB_RGBColor "1.00 0.89 0.46" RenderCB_RGBColorFocused "1 1 1"
 set RenderCB_FontScale 1.0
 set RenderCB_Offset "20 12" RenderCB_OffsetFocused "18 10"
-set RenderCB_Text FpFullscreen
+set Rend)FPM"
+R"FPM(erCB_Text FpFullscreen
 set RenderCB_FloatArg 2000.0
 set CommandPress "log Press_MenuFpGraphicsFullscreen"
 set CommandCancel "log Cancel_MenuFpGraphicsFullscreen"
@@ -1359,8 +1387,7 @@ set RenderCB _DrawUText
 set RenderCBExcludesDefaultRender 0
 set RenderCB_DX 0 RenderCB_DY 0
 set RenderCB_FontName FatPrincessBold
-set RenderCB_RGBColor "1.00 0.89 0.46" RenderCB_RGBColorFocused "1)FPM"
-R"FPM( 1 1"
+set RenderCB_RGBColor "1.00 0.89 0.46" RenderCB_RGBColorFocused "1 1 1"
 set RenderCB_FontScale 1.0
 set RenderCB_Offset "20 12" RenderCB_OffsetFocused "18 10"
 set RenderCB_ConsoleSymbol FpV_fullscreen
@@ -1495,7 +1522,8 @@ set Coords "576 86 416 83" CoordsFocused "578 2 416 83"
 set Focus 9152 FocusUp 9151
 set Layer 2
 set RenderCB _DrawUText
-set RenderCBExcludesDefaultRender 0
+set Render)FPM"
+R"FPM(CBExcludesDefaultRender 0
 set DrawWhenFocused MenuMainArrow DrawWhenFocusedOffset "-60 0 0"
 set RenderCB_DX 0 RenderCB_DY 0
 set RenderCB_FontName FatPrincessBold
@@ -1520,8 +1548,7 @@ set CommandPress "playSound MenuChoose"
 add MenuObject
 set Name MenuFpAudioLimiterValue
 set Texture menus\MenuTextBoxes
-set AutoS)FPM"
-R"FPM(izing mainBoxes
+set AutoSizing mainBoxes
 set Coords "576 86 416 83" CoordsFocused "578 2 416 83"
 set Layer 2
 set RenderCB _DrawUText
@@ -1650,7 +1677,8 @@ set RenderCB_FontName FatPrincessBold
 set RenderCB_RGBColor "1.00 0.89 0.46" RenderCB_RGBColorFocused "1 1 1"
 set RenderCB_FontScale 1.0
 set RenderCB_Offset "20 12" RenderCB_OffsetFocused "18 10"
-set RenderCB_ConsoleSymbol FpV_skip_howto
+set RenderCB_ConsoleSymbol FpV_)FPM"
+R"FPM(skip_howto
 set RenderCB_FloatArg 2000.0
 set DisabledAlpha 1.0
 add MenuObject
@@ -1677,8 +1705,7 @@ set CommandGetFocus "sym set MenuMemoryGlobal MenuFpGameplayAiHazard"
 set CommandCancel "gameUI focusName DummyObject"
 set CommandCancel "menuCmd FpCancelGameplay"
 set CommandLoseFocus "playSound MenuSelect"
-set CommandPress "echo fp cycle ai_nav)FPM"
-R"FPM(_guard 1"
+set CommandPress "echo fp cycle ai_nav_guard 1"
 set CommandFocusRight "echo fp cycle ai_nav_guard 1"
 set CommandFocusLeft "echo fp cycle ai_nav_guard -1"
 set CommandFocusLeft "playSound MenuSelect"
@@ -1819,7 +1846,8 @@ set RenderCB_FloatArg 2000.0
 add MenuObject
 set Name FpTrophyCount
 set Coords "0 0 350 40"
-set Layer 2
+set)FPM"
+R"FPM( Layer 2
 set RenderCB _DrawText
 set RenderCBExcludesDefaultRender 1
 set RenderCB_DX 0
@@ -1853,8 +1881,7 @@ set DrawWhenFocused MenuMainArrow DrawWhenFocusedOffset "-52 2 0"
 set RenderCB_RGBColorFocused "0.85 0.45 0.0"
 set CommandGetFocus "sym set MenuMemoryFpTrophy FpTrophyRow0"
 set CommandGetFocus "echo fp trophy focus 0"
-set CommandGetFocus "menuCmd FpTrophyIco)FPM"
-R"FPM(nShow"
+set CommandGetFocus "menuCmd FpTrophyIconShow"
 set CommandCancel "gameUI focusName DummyObject"
 set CommandCancel "menuCmd FpTrophyCancel"
 set CommandLoseFocus "playSound MenuSelect"
@@ -1996,7 +2023,8 @@ set RenderCB_FloatArg 2000.0
 set RenderCB_BoolArg 0
 set RenderCB_TextJustify JustifyXLeft
 set RenderCB_TextJustifyVertical JustifyYCenter
-set Focus 9303 FocusUp 9302 FocusDown 9304
+set Focus 9303 FocusUp 9302 Focu)FPM"
+R"FPM(sDown 9304
 set DrawWhenFocused MenuMainArrow DrawWhenFocusedOffset "-52 2 0"
 set RenderCB_RGBColorFocused "0.85 0.45 0.0"
 set CommandGetFocus "sym set MenuMemoryFpTrophy FpTrophyRow3"
@@ -2024,8 +2052,7 @@ set RenderCB_DY 0
 set RenderCB_FontName Boopee
 set RenderCB_RGBColor "0.54 0.36 0.04"
 set RenderCB_FontScale 0.5
-set RenderCB_Conso)FPM"
-R"FPM(leSymbol FpT_s3
+set RenderCB_ConsoleSymbol FpT_s3
 set RenderCB_FloatArg 2000.0
 set RenderCB_BoolArg 0
 set RenderCB_TextJustify JustifyXRight
@@ -2161,7 +2188,8 @@ set CommandFocusLeft "echo fp trophy page -1"
 set CommandFocusLeft "menuCmd BookAnimPageLast"
 set CommandFocusLeft "pcmd 0.3 gameUI focusName FpTrophyRow0"
 set CommandFocusLeft "playSound MenuPageTurn"
-add MenuObject
+add MenuObje)FPM"
+R"FPM(ct
 set Name FpTrophyTag6
 set Coords "0 0 100 44"
 set Layer 2
@@ -2197,8 +2225,7 @@ set Focus 9307 FocusUp 9306
 set DrawWhenFocused MenuMainArrow DrawWhenFocusedOffset "-52 2 0"
 set RenderCB_RGBColorFocused "0.85 0.45 0.0"
 set CommandGetFocus "sym set MenuMemoryFpTrophy FpTrophyRow7"
-set CommandGetFocus "echo fp trophy foc)FPM"
-R"FPM(us 7"
+set CommandGetFocus "echo fp trophy focus 7"
 set CommandGetFocus "menuCmd FpTrophyIconShow"
 set CommandCancel "gameUI focusName DummyObject"
 set CommandCancel "menuCmd FpTrophyCancel"
@@ -2411,7 +2438,8 @@ set ScaleX 0.75
 set ScaleY 0.75
 set Layer 2
 set Disabled 1
-set DisabledAlpha 0.0
+set D)FPM"
+R"FPM(isabledAlpha 0.0
 set DisabledAlphaTimeIn 0.1
 set DisabledAlphaTimeOut 0.05
 add MenuObject
@@ -2462,8 +2490,7 @@ add MenuObject
 set Name FpTrophyIconG10
 set Texture menus\FpTrophyg10
 set Coords "0 0 128 128"
-s)FPM"
-R"FPM(et ScaleX 0.75
+set ScaleX 0.75
 set ScaleY 0.75
 set Layer 2
 set Disabled 1
@@ -2694,7 +2721,8 @@ add MenuObject
 set Name FpTrophyIcon21
 set Texture menus\FpTrophy21
 set Coords "0 0 128 128"
-set ScaleX 0.75
+set Scale)FPM"
+R"FPM(X 0.75
 set ScaleY 0.75
 set Layer 2
 set Disabled 1
@@ -2746,8 +2774,7 @@ set DisabledAlpha 0.0
 set DisabledAlphaTimeIn 0.1
 set DisabledAlphaTimeOut 0.05
 add MenuObject
-set Name FpTrophyIconG2)FPM"
-R"FPM(3
+set Name FpTrophyIconG23
 set Texture menus\FpTrophyg23
 set Coords "0 0 128 128"
 set ScaleX 0.75
@@ -2945,7 +2972,8 @@ set RenderCB_DX 0
 set RenderCB_DY 0
 set RenderCB_FontName Boopee
 set RenderCB_RGBColor "0.35 0.23 0.07"
-set RenderCB_FontScale 0.62
+set Ren)FPM"
+R"FPM(derCB_FontScale 0.62
 set RenderCB_ConsoleSymbol FpT_dd3
 set RenderCB_FloatArg 2000.0
 set RenderCB_BoolArg 0
@@ -2984,8 +3012,7 @@ set RenderCB_BoolArg 0
 set RenderCB_TextJustify JustifyXCenter
 set RenderCB_TextJustifyVertical JustifyYCenter
 add MenuObject
-set Name FpTrophyP)FPM"
-R"FPM(age
+set Name FpTrophyPage
 set Coords "0 0 350 36"
 set Layer 2
 set RenderCB _DrawText
@@ -3175,7 +3202,7 @@ cmd "if sym FpAcctIn != 1 runNow sym set MenuToShow MenuFpAccountMaster"
 cmd "if sym FpAcctIn == 1 runNow sym set FpAcctCur MenuFpAccountInMaster"
 cmd "if sym FpAcctIn != 1 runNow sym set FpAcctCur MenuFpAccountMaster"
 cmd "if sym FpAcctIn == 1 menuCmd MenuBackgroundSize3"
-cmd "if sym FpAcctIn != 1 menuCmd MenuBackgroundSize5"
+cmd "if sym FpAcctIn != 1 menuCmd MenuBackgroundSize6"
 cmd "addUIAnim $$MenuToHide mas_MenuLeft"
 cmd "addUIAnim $$MenuToShow mas_MenuCenter"
 cmd "if sym FpAcctIn == 1 pcmd 0.2 gameUI focusName MenuFpAccountinSignOut"
@@ -3200,7 +3227,7 @@ cmd "sym set MenuToShow MenuFpAccountMaster"
 cmd "sym set FpAcctCur MenuFpAccountMaster"
 cmd "addUIAnim $$MenuToHide mas_MenuLeft"
 cmd "addUIAnim $$MenuToShow mas_MenuCenter"
-cmd "menuCmd MenuBackgroundSize5"
+cmd "menuCmd MenuBackgroundSize6"
 cmd "pcmd 0.2 gameUI focusName MenuFpAccountName"
 }
 Script FpCancelAccount {
@@ -3406,6 +3433,7 @@ FpVal_DETAILED=DETAILED
 FpVal_2=2
 FpVal_5=5
 FpVal__=-
+FpVal_2160P=2160P
 FpTrophies=Trophies
 FpAccount=Account
 FpPlayerName=Player Name
@@ -3415,6 +3443,7 @@ FpGameplay=Gameplay
 FpAcctName=Account Name
 FpAcctPassword=Password
 FpAcctSignIn=Sign In
+FpAcctCode=Sign In With Code
 FpAcctRegister=Register / Reset
 FpAcctWho=Signed In As
 FpAcctSignOut=Sign Out

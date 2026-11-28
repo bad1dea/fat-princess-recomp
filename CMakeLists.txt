@@ -1,5 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(FatPrincessNative LANGUAGES C CXX)
+if(PS5)
+  # PS5 (payload SDK toolchain): the game links with RADV into a title folder (tools/ps5_link.sh), not a plain ELF.
+  set(FP_PS5_VULKAN_DIR "$ENV{HOME}/ps5dev/PS5_Vulkan" CACHE PATH "PS5_Vulkan checkout (RADV archive, link recipe, native tool)")
+  set(FP_PS5_TITLE_DIR "${CMAKE_BINARY_DIR}/title" CACHE PATH "Where the title folder is written")
+  set(CMAKE_CXX_LINK_EXECUTABLE
+      "bash ${CMAKE_CURRENT_SOURCE_DIR}/tools/ps5_link.sh ${FP_PS5_VULKAN_DIR} ${PS5_PAYLOAD_SDK} ${CMAKE_CURRENT_SOURCE_DIR}/ps5 ${FP_PS5_TITLE_DIR} <TARGET> <OBJECTS> <LINK_LIBRARIES>")
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(ZLIB REQUIRED)
@@ -21,7 +28,7 @@ if(MSVC)
   # The macro is SDL's own guard for that definition.
   add_compile_definitions(__PRFCHWINTRIN_H)
 endif()
-if(NOT IOS)   # desktop asset and map tools
+if(NOT IOS AND NOT PS5)   # desktop asset and map tools
 find_package(OpenGL REQUIRED)
 add_executable(fp_assets src/assets.cpp)
 target_include_directories(fp_assets SYSTEM PRIVATE third_party/ps3recomp/libs/codec)
@@ -107,7 +114,7 @@ if(FP_BUILD_GAME)
       message(FATAL_ERROR "Pinned upstream POSIX allocation changed; review the adapter")
     endif()
     string(REPLACE "${FP_OLD_ALLOC}"
-      "if (vm_init() != CELL_OK) return false;\n    if (mprotect(vm_base, (size_t)VM_TOTAL_SIZE, PROT_READ | PROT_WRITE) != 0) { vm_shutdown(); return false; }\n    ppu_vm_size = 0;\n    fprintf(stderr, \"[fp-vm] aligned guest arena: base=%p span=4GiB\\n\", (void*)vm_base);"
+      "if (vm_init() != CELL_OK) return false;\n#ifndef __PROSPERO__\n    if (mprotect(vm_base, (size_t)VM_TOTAL_SIZE, PROT_READ | PROT_WRITE) != 0) { vm_shutdown(); return false; }\n#endif\n    ppu_vm_size = 0;\n    fprintf(stderr, \"[fp-vm] aligned guest arena: base=%p span=4GiB\\n\", (void*)vm_base);"
       FP_BOOT_MAIN "${FP_BOOT_MAIN}")
     string(REPLACE "#include <string.h>" "#include <string.h>\n#include \"vm.h\"" FP_BOOT_MAIN "${FP_BOOT_MAIN}")
     endif()
@@ -124,7 +131,8 @@ if(FP_BUILD_GAME)
       string(REGEX REPLACE "(..)" "0x\\1," FP_UI_FONT_BYTES "${FP_UI_FONT_HEX}")
       file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/fp_ui_font_data.h"
         CONTENT "static const unsigned char fp_ui_font_data[] = {${FP_UI_FONT_BYTES}};\n")
-      target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/osk_panel.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/trophy_ui.cpp")
+      target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/osk_panel.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/trophy_ui.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/qrcodegen/qrcodegen.c")   # QR code on the sign-in-with-code card (MIT, Project Nayuki)
       set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/src/osk_panel.cpp" TARGET_DIRECTORY MyGameRecomp PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_BINARY_DIR}")
       # Which build this is, as the psnr server sees it (its builds.json). The first letter is the class:
       #   d-  a dev build: the DEBUG tab is compiled in. Its secret comes from private/psnr_build_secret.txt (made on first
@@ -253,7 +261,11 @@ if(FP_BUILD_GAME)
         message(FATAL_ERROR "the game's main() was not found to hook the desktop launcher into")
       endif()
       string(PREPEND FP_BOOT_MAIN "extern \"C\" void fp_desktop_prepare(int*, char***);\n")
-      target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/desktop_launch.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/game_import.cpp")
+      if(PS5)
+        target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/ps5_launch.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/ps5_platform.c")
+      else()
+        target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/desktop_launch.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/game_import.cpp")
+      endif()
       target_include_directories(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/private/lift")   # fp_keys.inc comes with the private bundle
     endif()
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/fp_boot_main.cpp" "${FP_BOOT_MAIN}")
@@ -261,6 +273,54 @@ if(FP_BUILD_GAME)
     list(REMOVE_ITEM FP_GAME_SOURCES main.cpp)
     set_property(TARGET MyGameRecomp PROPERTY SOURCES "${FP_GAME_SOURCES}")
     target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/fp_boot_main.cpp")
+  endif()
+  # Profile-guided optimisation: pgo/fp.proftext.tar.zst holds a profile recorded on Linux (menus, an AI match, the
+  # zoomed-out map; tools/pgo_record.sh) in LLVM's text format, which no compiler version is tied to. It is converted
+  # with the llvm-profdata beside this compiler and used by clang, clang-cl and the PS5's clang (one profile fits all:
+  # the lifted functions have C linkage, tools/lift_c_linkage.py). AppleClang reads no newer LLVM profiles: left out.
+  # Measured on Leela, AI match: +6.7% normal view, +7% zoomed out. -DFP_PGO=OFF builds without it.
+  option(FP_PGO "Use the recorded PGO profile (clang only)" ON)
+  # pgo/ in this repository, or the copy CI unpacks with the lifted code (private/lift, the encrypted fp-lift bundle).
+  set(FP_PGO_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/pgo/fp.proftext.tar.zst")
+  if(NOT EXISTS "${FP_PGO_ARCHIVE}")
+    set(FP_PGO_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/private/lift/fp.proftext.tar.zst")
+  endif()
+  if(FP_PGO AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND EXISTS "${FP_PGO_ARCHIVE}")
+    get_filename_component(FP_CC_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    string(REGEX MATCH "^[0-9]+" FP_CC_MAJOR "${CMAKE_CXX_COMPILER_VERSION}")
+    find_program(FP_LLVM_PROFDATA NAMES llvm-profdata llvm-profdata-${FP_CC_MAJOR}
+                 HINTS "${FP_CC_DIR}" "${FP_CC_DIR}/../bin" "/usr/lib/llvm-${FP_CC_MAJOR}/bin" NO_CACHE)
+    if(FP_LLVM_PROFDATA)
+      set(FP_PGO_DIR "${CMAKE_BINARY_DIR}/pgo")
+      if(NOT EXISTS "${FP_PGO_DIR}/fp.profdata" OR "${FP_PGO_ARCHIVE}" IS_NEWER_THAN "${FP_PGO_DIR}/fp.profdata")
+        file(ARCHIVE_EXTRACT INPUT "${FP_PGO_ARCHIVE}" DESTINATION "${FP_PGO_DIR}")
+        execute_process(COMMAND "${FP_LLVM_PROFDATA}" merge -o "${FP_PGO_DIR}/fp.profdata" "${FP_PGO_DIR}/fp.proftext"
+                        RESULT_VARIABLE FP_PGO_RC)
+        file(REMOVE "${FP_PGO_DIR}/fp.proftext")
+        if(NOT FP_PGO_RC EQUAL 0)
+          file(REMOVE "${FP_PGO_DIR}/fp.profdata")
+        endif()
+      endif()
+      if(EXISTS "${FP_PGO_DIR}/fp.profdata")
+        # A profile written by a newer llvm-profdata than this compiler reads would fail every compile: try one first.
+        include(CheckCSourceCompiles)
+        set(CMAKE_REQUIRED_FLAGS "-fprofile-instr-use=${FP_PGO_DIR}/fp.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-missing")
+        check_c_source_compiles("int main(void) { return 0; }" FP_PGO_READABLE)
+        unset(CMAKE_REQUIRED_FLAGS)
+        if(NOT FP_PGO_READABLE)
+          file(REMOVE "${FP_PGO_DIR}/fp.profdata")
+        endif()
+      endif()
+      if(EXISTS "${FP_PGO_DIR}/fp.profdata")
+        target_compile_options(MyGameRecomp PRIVATE "-fprofile-instr-use=${FP_PGO_DIR}/fp.profdata"
+          -Wno-profile-instr-out-of-date -Wno-profile-instr-unprofiled -Wno-profile-instr-missing -Wno-backend-plugin)
+        message(STATUS "PGO: on (${FP_LLVM_PROFDATA})")
+      else()
+        message(STATUS "PGO: off (the profile could not be converted by ${FP_LLVM_PROFDATA})")
+      endif()
+    else()
+      message(STATUS "PGO: off (no llvm-profdata for clang ${FP_CC_MAJOR})")
+    endif()
   endif()
   set_target_properties(MyGameRecomp PROPERTIES OUTPUT_NAME fp_native
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

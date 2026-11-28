@@ -38,7 +38,7 @@ const std::vector<Row>& rows() {
     static const std::vector<Row> r{
         {"graphics", "vsync", {"ON", "ADAPTIVE", "OFF"}},
         {"graphics", "fps_cap", {"AUTO", "30", "45", "60", "90", "120", "UNLIMITED"}},
-        {"graphics", "resolution", {"720P", "1080P"}},
+                {"graphics", "resolution", {"720P", "1080P", "2160P"}},
         {"graphics", "render_scale", {"0.5X", "0.67X", "0.75X", "1X", "1.5X", "2X", "3X"}},
         {"graphics", "fullscreen", kOnOff},
         {"audio", "volume", {"0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"}},
@@ -129,8 +129,10 @@ void queue_account() {
     const std::string who = settings_account();
     queue_text("FpV_acct_name", who.empty() ? (settings_get("tmp_name").empty() ? "TAP TO ENTER" : settings_get("tmp_name")) : who);
     queue_text("FpV_acct_pw", settings_get("tmp_pw").empty() ? "TAP TO ENTER" : "ENTERED");
-    const bool busy = settings_busy();
+    settings_link_seen();   // the page is up: keep a sign-in code on screen
+    const bool busy = settings_busy() && !settings_link_active();
     std::string note = busy ? "WORKING..." : settings_notice();
+    if (settings_link_active()) note = "SCAN THE CODE OR OPEN THE PAGE";
     for (char& c : note) c = (char)std::toupper((unsigned char)c);
     if (!busy && note.rfind("SIGNED IN", 0) == 0) note.clear();   // the page itself says it
     if (note.empty()) note = who.empty() ? "ENTER NAME AND PASSWORD" : "YOU CAN PLAY ONLINE";

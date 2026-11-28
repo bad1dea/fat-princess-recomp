@@ -53,4 +53,7 @@ struct TrophyListView { std::vector<TrophyRow> rows; std::vector<const TrophyIco
 std::vector<uint8_t> trophy_card_pixels(const TrophyCard&,float scale,unsigned& width,unsigned& height,unsigned& radius);
 std::vector<uint8_t> trophy_detail_pixels(const TrophyDetailView&,float scale,unsigned& width,unsigned& height,unsigned& radius);
 std::vector<uint8_t> trophy_list_pixels(const TrophyListView&,float scale,unsigned& width,unsigned& height,unsigned& radius);
+// Signing in with a code (psnr device link): the code, the page to open, a QR code of page?c=code and the time left.
+struct LinkCardView { std::string code, page, qr, status; int seconds_left=0; };
+std::vector<uint8_t> link_card_pixels(const LinkCardView&,float scale,unsigned& width,unsigned& height,unsigned& radius);
 }

@@ -24,7 +24,7 @@ jobs:
       - name: Host tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq ninja-build libsdl2-dev libvulkan-dev zlib1g-dev glslang-dev glslang-tools spirv-tools zstd clang
+          sudo apt-get install -yq ninja-build libsdl2-dev libvulkan-dev zlib1g-dev glslang-dev glslang-tools spirv-tools zstd clang llvm
       - uses: ./.github/actions/prepare
         with:
           lift-key: ${{ secrets.FP_LIFT_KEY }}

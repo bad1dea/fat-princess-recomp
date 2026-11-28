@@ -35,6 +35,13 @@ bool settings_restart_planned();           // the game is about to restart to us
 std::string settings_account();          // signed-in account name, empty when signed out
 std::string settings_notice();           // last result line of an account request
 bool settings_busy();                    // an account or friends request is running
+// Signing in with a code approved on a phone (cmd_link). Active while a code is waiting; the host draws the card.
+bool settings_link_active();
+struct LinkCardView;
+LinkCardView settings_link_view();
+void settings_link_seen();                // the Account page is still showing (the card closes a few seconds after it goes)
 bool settings_open_url(const char* id, const std::string& query = std::string());  // open the https address stored in a text item (plus a query) in the browser
+int settings_output_height();     // 720, 1080 or 2160 (PS5), from OUTPUT RESOLUTION
+float settings_output_ui_scale();  // host card/panel scale for that output: 1, 1.5 or 3
 std::string settings_get(const char* id);   // current value text of an item, empty if unknown   // F3 toggles through this so the menu shows the same state
 }

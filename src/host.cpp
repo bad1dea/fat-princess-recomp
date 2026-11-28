@@ -44,7 +44,12 @@ void pace_log(char kind) {
 #ifdef _WIN32
     const long long ns=std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 #else
-    timespec ts;clock_gettime(CLOCK_MONOTONIC_RAW,&ts);
+    timespec ts;
+#ifdef CLOCK_MONOTONIC_RAW
+    clock_gettime(CLOCK_MONOTONIC_RAW,&ts);
+#else
+    clock_gettime(CLOCK_MONOTONIC,&ts);
+#endif
     const long long ns=(long long)ts.tv_sec*1000000000ll+ts.tv_nsec;
 #endif
     static std::atomic_flag lock=ATOMIC_FLAG_INIT;
@@ -121,7 +126,7 @@ extern "C" int fp_backend_set_output_size(uint32_t width, uint32_t height) {
 extern "C" void rsx_vulkan_backend_set_overlay_radius(uint32_t radius);
 // Host panels (menu, stats, keyboard) get rounded corners and sit off the window corner, like the trophy card.
 static void fp_set_overlay(const uint8_t* pixels,uint32_t w,uint32_t h,const char* title) {
-    const uint32_t radius = fp::settings_get("resolution") == "1080P" ? 15 : 10;
+    const uint32_t radius = (uint32_t)(10.f * fp::settings_output_ui_scale());
 #ifdef _WIN32
     if(g_d3d12) { fp_d3d12_set_overlay_radius(radius);fp_d3d12_set_debug_overlay(pixels,w,h,title);return; }
 #endif
@@ -196,7 +201,7 @@ static void fp_trophy_cards_tick() {
         g_trophy_queue.pop_front();
     }
     next.second.hint = fp::settings_prompt_text(fp::settings_controller_hints() ? "GUIDE: DETAILS" : "F2: DETAILS");
-    const float scale = fp::settings_get("resolution") == "1080P" ? 1.5f : 1.f;
+    const float scale = fp::settings_output_ui_scale();
     card_px = fp::trophy_card_pixels(next.second, scale, card_w, card_h, card_r);
     fp_dump_overlay(card_px, card_w, card_h, "trophy");
     if (fp::settings_get("trophy_sound") != "OFF") fp::trophy_chime();
@@ -864,7 +869,19 @@ extern "C" int fp_backend_pump_messages(void) {
         static bool menu_was_open=false;
         std::string panel;
         const bool menu=fp::settings_menu_frame(panel);
-        if(menu && !panel.empty()) {
+        if(fp::settings_link_active()) {   // signing in with a code: the card with the QR code, centred, over menu and game
+            static std::string last_key;
+            const fp::LinkCardView view=fp::settings_link_view();
+            const std::string key=view.code+"|"+std::to_string(view.seconds_left/60)+"|"+view.status+"|"+std::to_string(fp::settings_output_ui_scale());
+            if(key!=last_key) {
+                last_key=key;
+                unsigned w=0,h=0,radius=0;
+                auto pixels=fp::link_card_pixels(view,fp::settings_output_ui_scale(),w,h,radius);
+                fp_set_overlay_anchor(2);
+                fp_set_overlay(pixels.data(),w,h,nullptr);
+            }
+            menu_was_open=true;   // when it closes, the branch below clears the overlay
+        } else if(menu && !panel.empty()) {
             // the on-screen keyboard: larger glyphs, bottom centre, so the game's own text field stays visible
             const bool osk=fp::settings_osk_active(), trophies=fp::trophy_ui_active();
 #if defined(__APPLE__) && TARGET_OS_IOS
@@ -874,7 +891,7 @@ extern "C" int fp_backend_pump_messages(void) {
 #endif
             unsigned w,h,radius=0;
             auto pixels=osk ? fp::keyboard_pixels(fp::settings_keyboard_view(),w,h)
-                : trophies ? fp::trophy_ui_pixels(fp::settings_get("resolution")=="1080P"?1.5f:1.f,fp::settings_controller_hints(),w,h,radius)
+                : trophies ? fp::trophy_ui_pixels(fp::settings_output_ui_scale(),fp::settings_controller_hints(),w,h,radius)
                 : fp_settings_pixels(panel,w,h,fp::settings_get("ui_scale")=="LARGE"?3u:2u);
             if(w>2048||h>1536) pixels=fp_hud_pixels(panel,w,h);
             fp_dump_overlay(pixels,w,h,"menu");
@@ -960,8 +977,8 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
     using Clock = std::chrono::steady_clock;
     const char* title = std::getenv("PS3_TITLE");
     // PS3_VIDEO_RES fixes guest buffer geometry at boot; host output can change live.
-    const bool hd = fp::settings_get("resolution") == "1080P";
-    bool ready = fp_backend_init(hd ? 1920 : 1280, hd ? 1080 : 720, title ? title : "Fat Princess - Native") == 0;
+    const int out_h = fp::settings_output_height();
+    bool ready = fp_backend_init(out_h * 16 / 9, out_h, title ? title : "Fat Princess - Native") == 0;
     std::fprintf(stderr,"[fp-host] frame-boundary presenter %s\n",ready ? "ready" : "failed");
     SDL_AddEventWatch(background_watch, nullptr);
     auto next = Clock::now();

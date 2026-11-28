@@ -6,6 +6,9 @@
 #include "../third_party/ps3recomp/libs/font/stb_truetype.h"
 #include <map>
 #include "../third_party/ps3recomp/libs/codec/stb_image.h"
+extern "C" {
+#include "qrcodegen/qrcodegen.h"
+}
 
 namespace {
 using Color=std::array<unsigned char,3>;
@@ -594,6 +597,50 @@ std::vector<uint8_t> trophy_list_pixels(const TrophyListView& v,float scale,unsi
         const int spine=px(462),dy=px(28);
         const int dx=idx==2?spine:spine-dw;
         c.image(*fl,f.x,f.y,f.w,f.h,dx,dy,dw,dh);
+    }
+    return std::move(c.rgba);
+}
+}
+
+namespace fp {
+// The device-link card: a QR code on white (phones need the contrast and the quiet zone), the code large, the page and the time
+// left. On the game's paper with its fonts when the art is loaded, else plain.
+std::vector<uint8_t> link_card_pixels(const LinkCardView& v,float scale,unsigned& width,unsigned& height,unsigned& radius) {
+    const auto px=[scale](float f){return int(std::lround(f*scale));};
+    uint8_t qr[qrcodegen_BUFFER_LEN_MAX],tmp[qrcodegen_BUFFER_LEN_MAX];
+    const bool have_qr=!v.qr.empty() && qrcodegen_encodeText(v.qr.c_str(),tmp,qr,qrcodegen_Ecc_MEDIUM,qrcodegen_VERSION_MIN,10,qrcodegen_Mask_AUTO,true);
+    const int modules=have_qr?qrcodegen_getSize(qr):0;
+    const int cell=modules?std::max(2,px(220)/(modules+8)):0, qr_px=modules?(modules+8)*cell:0;   // 4-module quiet zone each side
+    const int W=px(620),pad=px(26),H=std::max(px(300),qr_px+2*pad);
+    width=unsigned(W);height=unsigned(H);radius=unsigned(px(12));
+    Canvas c(width,height);
+    Skin k;
+    const bool art=load_skin(k);
+    if(art) c.paper(0,0,W,H,px(12),px(6)); else c.box(0,0,W,H,kTrophyBg);
+    const int qx=pad,qy=(H-qr_px)/2;
+    if(modules) {
+        c.box(qx,qy,qr_px,qr_px,{255,255,255},px(6));
+        for(int y=0;y<modules;++y)for(int x=0;x<modules;++x)
+            if(qrcodegen_getModule(qr,x,y)) c.box(qx+(x+4)*cell,qy+(y+4)*cell,cell,cell,{0,0,0});
+    }
+    const int tx=qx+qr_px+px(24),right=W-pad;
+    const std::string left=v.seconds_left>0?("CODE GOOD FOR "+std::to_string((v.seconds_left+59)/60)+" MIN"):std::string();
+    if(art) {
+        const float hf=font_scale(*k.bold,float(px(24))),cf=font_scale(*k.bold,float(px(58))),bf=font_scale(*k.boo,float(px(20)));
+        c.art_text(*k.bold,"SIGN IN WITH YOUR PHONE",tx,px(26),hf,kBrownMid,right);
+        c.art_text(*k.boo,"Scan the code, or open",tx,px(64),bf,kBrown,right);
+        c.art_text(*k.boo,v.page,tx,px(90),bf,kBrown,right);
+        c.art_text(*k.boo,"and enter",tx,px(116),bf,kBrown,right);
+        c.art_text(*k.bold,v.code,tx,px(146),cf,kGold,right);
+        if(!left.empty()) c.art_text(*k.boo,left,tx,H-px(66),bf,kBrownMid,right);
+        if(!v.status.empty()) c.art_text(*k.boo,v.status,tx,H-px(40),bf,kBrown,right);
+    } else {
+        c.text("SIGN IN WITH YOUR PHONE",tx,px(44),unsigned(px(22)),kTrophyInk,right);
+        c.text("Scan the code, or open "+v.page,tx,px(80),unsigned(px(16)),kTrophyMuted,right);
+        c.text("and enter",tx,px(104),unsigned(px(16)),kTrophyMuted,right);
+        c.text(v.code,tx,px(170),unsigned(px(52)),kTrophyInk,right);
+        if(!left.empty()) c.text(left,tx,H-px(46),unsigned(px(15)),kTrophyMuted,right);
+        if(!v.status.empty()) c.text(v.status,tx,H-px(22),unsigned(px(15)),kTrophyMuted,right);
     }
     return std::move(c.rgba);
 }

@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 d = Path(sys.argv[1]).resolve()
 out = d / "ppu_inline_stores.h"
-MARK = "/* fp: inline guest stores */"
+MARK = "/* fp: inline guest stores (gate) */"
 if out.exists() and MARK in out.read_text() and all('#include "ppu_inline_stores.h"' in f.read_text() for f in d.glob("ppu_recomp_*.cpp")):
     print("lift_inline_stores: already patched"); sys.exit(0)
 BLOCK = MARK + r'''
@@ -19,20 +19,17 @@ BLOCK = MARK + r'''
 #ifdef __cplusplus
 extern "C" {
 #endif
-extern int vm_store_inline_ok;
 extern int s_coh_armed;
 extern unsigned char s_coh_bitmap[];
-extern uint32_t g_barrier_sync_watch;
-extern uint32_t g_null_sweep_hi;
+extern uint32_t g_vm_store_gate;   /* zero: no store diagnostic, unchecked VM size, no watch, no null sweep (ppu_loader.cpp) */
 #ifdef __cplusplus
 }
 #endif
-/* The same conditions as vm_store_plain in the runtime. */
+/* The same conditions as vm_store_plain in the runtime: one gate word, the mapped range, the SPU reservation bitmap. */
 static inline int vm_store_fast_ok(uint32_t ea, uint32_t n)
 {
-    return __builtin_expect(vm_store_inline_ok, 1) && ea >= 0x10000u && ea < 0xE0000000u &&
-           (ppu_vm_size == 0 || (uint64_t)ea + n <= ppu_vm_size) &&
-           __builtin_expect(!g_barrier_sync_watch && !g_null_sweep_hi, 1) &&
+    (void)n;
+    return __builtin_expect(!g_vm_store_gate, 1) && ea - 0x10000u < 0xDFFF0000u &&
            !(s_coh_armed && ((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u));
 }
 static inline void vm_write8_inl(uint64_t a, uint8_t v)

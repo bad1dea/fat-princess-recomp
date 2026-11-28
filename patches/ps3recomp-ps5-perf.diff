@@ -1,0 +1,1072 @@
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+index cba15df9..3b993c20 100644
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -912,6 +912,18 @@ void fp_audio_boost_this_thread(const char* what)
+      * scheduler then treats it as ordinary work). User-interactive keeps it on a performance core. */
+     const int rc = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+     fprintf(stderr, "[audio-boost] %s thread QoS user-interactive: %s\n", what, rc == 0 ? "yes" : "no");
++#elif defined(__PROSPERO__)
++    /* PS5: pthread_setschedparam is refused; the console's own call takes a priority where a lower number runs first
++     * (256 highest .. 767 lowest; ordinary threads start around 700). FP_AUDIO_PRIO overrides the target. */
++    {
++        const int before = pthread_getprio(pthread_self());   /* declared in the SDK's pthread.h */
++        const char* pe = getenv("FP_AUDIO_PRIO");
++        int want = pe ? atoi(pe) : (before > 256 ? before - 200 : 479);
++        if (want < 256) want = 256;
++        const int rc = pthread_setprio(pthread_self(), want);
++        const int after = pthread_getprio(pthread_self());
++        fprintf(stderr, "[audio-boost] %s thread priority %d -> %d (asked %d, rc %d)\n", what, before, after, want, rc);
++    }
+ #elif AUDIO_BACKEND_SDL2
+     /* FP_AUDIO_RT=1: real-time scheduling through rtkit (SCHED_RR) instead of nice -10. Off by default: the SPU
+      * audio task also spins on SPU lock lines, and at real-time priority it kept their holder off the core; a
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+index a64694cd..e6bd87a6 100644
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -97,6 +97,7 @@ void fp_pad_inject(unsigned mask, unsigned hold_ms)
+ static u32           s_max_connect = 0;
+ static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
+ static int s_local_players = -1;
++static int s_pads_connected = 0;   /* real controllers seen by the last poll (pad_poll_*) */
+ void fp_pad_set_local_players(int n) { s_local_players = n; }
+ 
+ /* Fat Princess lift patch "coopprompt": cmd is the guest text "menucmd CoopShowStartP<n>" (or Hide) that the
+@@ -112,7 +113,13 @@ void fp_coop_prompt_filter(uint32_t cmd)
+     if (memcmp(text, show, sizeof show - 1)) return;
+     if (s_local_players < 0) { const char* e = getenv("FP_LOCAL_PLAYERS"); s_local_players = e ? atoi(e) : 4; }
+     const int slot = text[sizeof show - 1] - '0';
+-    if (slot > s_local_players) { vm_write8(cmd + 12, 'H'); vm_write8(cmd + 13, 'i'); vm_write8(cmd + 14, 'd'); vm_write8(cmd + 15, 'e'); }
++    /* A START prompt only for each controller that is connected (at least one: the keyboard or touch controls play as
++     * player one); LOCAL PLAYERS is the most there can be. FP_PADS_FIXED=1 shows every slot the setting allows. */
++    int limit = s_local_players;
++    { static int fixed = -1; if (fixed < 0) fixed = getenv("FP_PADS_FIXED") != NULL;
++      const int pads = s_pads_connected < 1 ? 1 : s_pads_connected;
++      if (!fixed && pads < limit) limit = pads; }
++    if (slot > limit) { vm_write8(cmd + 12, 'H'); vm_write8(cmd + 13, 'i'); vm_write8(cmd + 14, 'd'); vm_write8(cmd + 15, 'e'); }
+ }
+ 
+ /* Headless tests: FP_CMD_FILE names a file of game console commands ("scoring MuteUser ...", "menucmd ..."). The
+@@ -301,6 +308,7 @@ static void pad_poll_keyboard(void)
+ 
+ static void pad_poll_xinput(void)
+ {
++    int pads = 0;
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+         XINPUT_STATE state;
+         memset(&state, 0, sizeof(state));
+@@ -312,6 +320,7 @@ static void pad_poll_xinput(void)
+         }
+ 
+         s_host_state[i].connected = 1;
++        pads++;
+         XINPUT_GAMEPAD* gp = &state.Gamepad;
+ 
+         /* Map XInput buttons to PS3 CELL_PAD_CTRL_* */
+@@ -360,6 +369,7 @@ static void pad_poll_xinput(void)
+         s_host_state[i].press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
+         s_host_state[i].press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+     }
++    s_pads_connected = pads;
+ }
+ 
+ static void pad_init_backend(void)
+@@ -449,8 +459,67 @@ static void pad_read_sdl2(SDL_GameController* gc, PadHostState* hs)
+         hs->press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
+ }
+ 
++#ifdef __PROSPERO__
++/* PS5: SDL has no controller driver here; the pads come from scePad (src/ps5_launch.cpp). Buttons in scePad's
++ * bit layout, sticks and triggers 0..255. Returns 0 when nothing is connected for that player. */
++int fp_ps5_pad_read(int player, unsigned* buttons, unsigned char axes[6]);
++static void pad_poll_ps5(void)
++{
++    unsigned menu = 0;
++    int pads = 0;
++    for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
++        PadHostState* hs = &s_host_state[i];
++        unsigned b = 0; unsigned char ax[6] = {128, 128, 128, 128, 0, 0};
++        if (!fp_ps5_pad_read(i, &b, ax)) {
++            memset(hs, 0, sizeof *hs);
++            hs->analog_lx = hs->analog_ly = hs->analog_rx = hs->analog_ry = 128;
++            continue;
++        }
++        u16 btns = 0;
++        if (b & 0x100000u) btns |= CELL_PAD_CTRL_SELECT;     /* touch pad click */
++        if (b & 0x000002u) btns |= CELL_PAD_CTRL_L3;
++        if (b & 0x000004u) btns |= CELL_PAD_CTRL_R3;
++        if (b & 0x000008u) btns |= CELL_PAD_CTRL_START;      /* OPTIONS */
++        if (b & 0x000010u) btns |= CELL_PAD_CTRL_UP;
++        if (b & 0x000020u) btns |= CELL_PAD_CTRL_RIGHT;
++        if (b & 0x000040u) btns |= CELL_PAD_CTRL_DOWN;
++        if (b & 0x000080u) btns |= CELL_PAD_CTRL_LEFT;
++        if (b & 0x000400u) btns |= CELL_PAD_CTRL_L1;
++        if (b & 0x000800u) btns |= CELL_PAD_CTRL_R1;
++        if (b & 0x001000u) btns |= CELL_PAD_CTRL_TRIANGLE;
++        if (b & 0x002000u) btns |= CELL_PAD_CTRL_CIRCLE;
++        if (b & 0x004000u) btns |= CELL_PAD_CTRL_CROSS;
++        if (b & 0x008000u) btns |= CELL_PAD_CTRL_SQUARE;
++        if (ax[4] > 30 || (b & 0x000100u)) btns |= CELL_PAD_CTRL_L2;
++        if (ax[5] > 30 || (b & 0x000200u)) btns |= CELL_PAD_CTRL_R2;
++        hs->connected = 1;
++        pads++;
++        hs->buttons = btns;
++        hs->analog_lx = ax[0]; hs->analog_ly = ax[1]; hs->analog_rx = ax[2]; hs->analog_ry = ax[3];
++        hs->trigger_l2 = ax[4]; hs->trigger_r2 = ax[5];
++        hs->press_up       = (btns & CELL_PAD_CTRL_UP)       ? 255 : 0;
++        hs->press_down     = (btns & CELL_PAD_CTRL_DOWN)     ? 255 : 0;
++        hs->press_left     = (btns & CELL_PAD_CTRL_LEFT)     ? 255 : 0;
++        hs->press_right    = (btns & CELL_PAD_CTRL_RIGHT)    ? 255 : 0;
++        hs->press_triangle = (btns & CELL_PAD_CTRL_TRIANGLE) ? 255 : 0;
++        hs->press_circle   = (btns & CELL_PAD_CTRL_CIRCLE)   ? 255 : 0;
++        hs->press_cross    = (btns & CELL_PAD_CTRL_CROSS)    ? 255 : 0;
++        hs->press_square   = (btns & CELL_PAD_CTRL_SQUARE)   ? 255 : 0;
++        hs->press_l1       = (btns & CELL_PAD_CTRL_L1)       ? 255 : 0;
++        hs->press_r1       = (btns & CELL_PAD_CTRL_R1)       ? 255 : 0;
++        menu |= pad_menu_mask(hs);
++    }
++    s_pads_connected = pads;
++    atomic_store_explicit(&s_menu_buttons, menu, memory_order_relaxed);
++}
++#endif
++
+ static void pad_poll_sdl2(void)
+ {
++#ifdef __PROSPERO__
++    pad_poll_ps5();
++    return;
++#endif
+     SDL_GameControllerUpdate();
+ 
+     /* Device indices can change after unplugging. Match by instance ID and
+@@ -466,6 +535,7 @@ static void pad_poll_sdl2(void)
+         if (name && strcmp(name, "Fat Princess Keyboard") == 0) { keyboard = d; continue; }
+         if (count < max_ports) devices[count++] = d;
+     }
++    s_pads_connected = count;
+     if (!count && keyboard >= 0) devices[count++] = keyboard;
+     for (int i = 0; i < PAD_MAX_HOST_PORTS; i++) {
+         SDL_GameController* old = s_sdl_controllers[i];
+diff --git a/libs/network/cellNet.c b/libs/network/cellNet.c
+index e02bd241..441c60fd 100644
+--- a/libs/network/cellNet.c
++++ b/libs/network/cellNet.c
+@@ -17,6 +17,9 @@
+ #pragma comment(lib, "ws2_32.lib")
+ #else
+ #include <netdb.h>
++#include <sys/types.h>
++#include <sys/socket.h>
++#include <netinet/in.h>
+ #include <arpa/inet.h>
+ #endif
+ 
+diff --git a/libs/network/cellNetCtl.c b/libs/network/cellNetCtl.c
+index 12338b46..17d7f779 100644
+--- a/libs/network/cellNetCtl.c
++++ b/libs/network/cellNetCtl.c
+@@ -24,7 +24,10 @@
+ #include <ws2tcpip.h>
+ #pragma comment(lib, "ws2_32.lib")
+ #else
++#include <sys/types.h>
+ #include <sys/socket.h>
++#include <netinet/in.h>
++#include <arpa/inet.h>
+ #include <netdb.h>
+ #include <unistd.h>
+ #include <ifaddrs.h>
+diff --git a/libs/network/np_psnr.c b/libs/network/np_psnr.c
+index 7fa85579..45f4d14c 100644
+--- a/libs/network/np_psnr.c
++++ b/libs/network/np_psnr.c
+@@ -293,6 +293,73 @@ int np_account_request(uint8_t type, const char* name, const char* password, con
+     return ret;
+ }
+ 
++static int link_blob(const psnr_msg* r, uint32_t* at, char* out, size_t cap)
++{
++    if (*at + 2 > r->len) return -1;
++    const uint32_t n = psnr_get16(r->data + *at);
++    if (*at + 2 + n > r->len || n >= cap) return -1;
++    memcpy(out, r->data + *at + 2, n);
++    out[n] = 0;
++    *at += 2 + n;
++    return 0;
++}
++
++int np_link_start(const char* device, np_link_code* out)
++{
++    char host[256];
++    uint16_t port;
++    uint8_t body[2 + 64];
++    if (!server_addr(host, &port)) return -1;
++    size_t dl = device ? strlen(device) : 0;
++    if (dl > 64) dl = 64;
++    uint8_t* p = psnr_put16(body, (uint16_t)dl);
++    memcpy(p, device ? device : "", dl);
++    psnr_msg r;
++    if (psnr_account_call(host, port, PSNR_LINK_START, body, (uint32_t)(2 + dl), &r, 5000) != 1) return -1;
++    int ret = -1;
++    if (r.type == PSNR_ERROR && r.len >= 4) ret = (int)psnr_get32(r.data);
++    else if (r.type == PSNR_LINK_CODE && r.len >= 8) {
++        uint32_t at = 8;
++        memcpy(out->code, r.data, 8);
++        out->code[8] = 0;
++        if (link_blob(&r, &at, out->secret, sizeof out->secret) == 0 && link_blob(&r, &at, out->url, sizeof out->url) == 0 &&
++            at + 4 <= r.len) {
++            out->lifetime_s = psnr_get16(r.data + at);
++            out->interval_s = psnr_get16(r.data + at + 2);
++            if (out->interval_s < 1) out->interval_s = 3;
++            ret = 0;
++        }
++    }
++    psnr_msg_free(&r);
++    return ret;
++}
++
++int np_link_poll(const char* secret, char* token_out, size_t token_size, char* name_out)
++{
++    char host[256];
++    uint16_t port;
++    uint8_t body[2 + 96];
++    if (!server_addr(host, &port)) return -1;
++    size_t sl = strlen(secret);
++    if (sl > 96) sl = 96;
++    uint8_t* p = psnr_put16(body, (uint16_t)sl);
++    memcpy(p, secret, sl);
++    psnr_msg r;
++    if (psnr_account_call(host, port, PSNR_LINK_POLL, body, (uint32_t)(2 + sl), &r, 5000) != 1) return -1;
++    int ret = -1;
++    if (r.type == PSNR_ERROR && r.len >= 4) ret = (int)psnr_get32(r.data);
++    else if (r.type == PSNR_ACCOUNT_OK) {
++        uint32_t at = 0;
++        if (link_blob(&r, &at, token_out, token_size) == 0 && at + 16 <= r.len) {
++            memcpy(name_out, r.data + at, 16);
++            name_out[16] = 0;
++            ret = 0;
++        }
++    }
++    psnr_msg_free(&r);
++    return ret;
++}
++
+ int np_account_change_password(const char* name, const char* old_pw, const char* new_pw)
+ {
+     char host[256];
+diff --git a/libs/network/np_psnr.h b/libs/network/np_psnr.h
+index a78afbb7..758bcffa 100644
+--- a/libs/network/np_psnr.h
++++ b/libs/network/np_psnr.h
+@@ -81,6 +81,15 @@ void np_psnr_set_identity(const char* name);
+ int np_account_request(uint8_t type, const char* name, const char* password, const char* arg,
+                        char* token_out, size_t token_size, char* name_out /* 17 bytes */);
+ int np_account_change_password(const char* name, const char* old_pw, const char* new_pw);
++
++/* Device link (signing in with a code approved on the web, psnr docs/api.md "Device link").
++ * np_link_start: 0 and the code ("K7F-29Q"), the secret to poll with, the page address and the lifetime and poll interval in
++ * seconds; a PSNR_E_* code on a refusal; -1 when the server cannot be reached.
++ * np_link_poll: 0 with the token and the account name once approved, PSNR_E_LINK_PENDING while waiting, PSNR_E_LINK_EXPIRED
++ * when the code is gone, -1 unreachable. */
++typedef struct np_link_code { char code[9]; char secret[96]; char url[160]; int lifetime_s, interval_s; } np_link_code;
++int np_link_start(const char* device, np_link_code* out);
++int np_link_poll(const char* secret, char* token_out, size_t token_size, char* name_out);
+ /* These use the game's connection; they open it from PS3_NP_COMM_ID if the title has not. 0 ok, PSNR_E_* or -1. */
+ int np_friend_fetch(np_friend_list* out);
+ int np_friend_do(uint8_t type, const char* name);   /* PSNR_FRIEND_REQUEST, _ACCEPT, _DECLINE, _REMOVE, PSNR_BLOCK, PSNR_UNBLOCK */
+diff --git a/libs/network/psnr/psnr.c b/libs/network/psnr/psnr.c
+index a2a4521b..9f1359b3 100644
+--- a/libs/network/psnr/psnr.c
++++ b/libs/network/psnr/psnr.c
+@@ -32,6 +32,7 @@
+ #  include <netdb.h>
+ #  include <netinet/in.h>
+ #  include <netinet/tcp.h>
++#  include <arpa/inet.h>
+ #  include <fcntl.h>
+ #  include <unistd.h>
+ #  include <errno.h>
+@@ -44,6 +45,22 @@
+ #endif
+ 
+ #include "../host_socket_send.h"
++#ifdef __PROSPERO__
++/* PS5: fcntl(O_NONBLOCK) is accepted and ignored on sockets (a connect returned at once, connected, and the first recv
++ * that should have said "nothing yet" blocked the thread for good). The console's socket layer takes the FreeBSD
++ * ioctl and its own SO_NBIO option (0x1200); set both. */
++#include <sys/ioctl.h>
++#include <sys/filio.h>
++static int ps5_set_nbio(int fd, int on)
++{
++    int v = on ? 1 : 0;
++    const int a = ioctl(fd, FIONBIO, &v);
++    const int b = setsockopt(fd, SOL_SOCKET, 0x1200, &v, sizeof v);
++    static int said;
++    if (!said) { said = 1; fprintf(stderr, "[net] non-blocking socket: ioctl %d, SO_NBIO %d\n", a, b); }
++    return (a == 0 || b == 0) ? 0 : -1;
++}
++#endif
+ #define HEARTBEAT_SECS 20
+ #define PING_MS        5000
+ 
+@@ -307,7 +324,40 @@ static psnr_client* open_client(const char* host, uint16_t port)
+     hints.ai_family = AF_INET;
+     hints.ai_socktype = SOCK_STREAM;
+     snprintf(portstr, sizeof(portstr), "%u", port);
++#ifdef __PROSPERO__
++    /* PS5: libc's getaddrinfo has no resolver configuration on the console and fails for every name; the system's
++     * own resolver answers. A dotted address needs no lookup. The result is laid out as one addrinfo for the loop. */
++    struct sockaddr_in ps5_sa;
++    struct addrinfo ps5_ai;
++    {
++        memset(&ps5_sa, 0, sizeof ps5_sa);
++        ps5_sa.sin_family = AF_INET;
++        ps5_sa.sin_port = htons(port);
++        if (inet_pton(AF_INET, host, &ps5_sa.sin_addr) != 1) {
++            extern int sceNetPoolCreate(const char*, int, int);
++            extern int sceNetResolverCreate(const char*, int, int);
++            extern int sceNetResolverStartNtoa(int, const char*, struct in_addr*, int, int, int);
++            extern int sceNetResolverDestroy(int);
++            static int pool = -1;
++            if (pool < 0) pool = sceNetPoolCreate("psnr", 64 * 1024, 0);
++            const int rid = sceNetResolverCreate("psnr", pool, 0);
++            const int rc = rid < 0 ? rid : sceNetResolverStartNtoa(rid, host, &ps5_sa.sin_addr, 3 * 1000 * 1000, 2, 0);
++            if (rid >= 0) sceNetResolverDestroy(rid);
++            if (rc < 0) {
++                fprintf(stderr, "[psnr] %s: name lookup failed (pool %d, resolver %d, rc 0x%08x)\n", host, pool, rid, (unsigned)rc);
++                return NULL;
++            }
++        }
++        memset(&ps5_ai, 0, sizeof ps5_ai);
++        ps5_ai.ai_family = AF_INET; ps5_ai.ai_socktype = SOCK_STREAM;
++        ps5_ai.ai_addr = (struct sockaddr*)&ps5_sa; ps5_ai.ai_addrlen = sizeof ps5_sa;
++        res = &ps5_ai;
++        const unsigned char* b = (const unsigned char*)&ps5_sa.sin_addr;
++        fprintf(stderr, "[psnr] %s is %u.%u.%u.%u\n", host, b[0], b[1], b[2], b[3]);
++    }
++#else
+     if (getaddrinfo(host, portstr, &hints, &res) != 0) return NULL;
++#endif
+     /* A server that cannot be reached (a LAN address from outside that network) left a blocking connect waiting out
+      * the OS's SYN retries, ~21 s on Windows, with the game frozen after its autosave notice. Connect without blocking
+      * and give up after PSNR_CONNECT_TIMEOUT_MS (default 2500). */
+@@ -320,8 +370,15 @@ static psnr_client* open_client(const char* host, uint16_t port)
+         { u_long nb = 1; ioctlsocket(s, FIONBIO, &nb); }
+ #else
+         fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
++#ifdef __PROSPERO__
++        ps5_set_nbio(s, 1);
+ #endif
+-        if (connect(s, ai->ai_addr, (int)ai->ai_addrlen) == 0) break;
++#endif
++        const int crc = connect(s, ai->ai_addr, (int)ai->ai_addrlen);
++#ifdef __PROSPERO__
++        fprintf(stderr, "[psnr] connect -> %d (errno %d)\n", crc, crc ? errno : 0);
++#endif
++        if (crc == 0) break;
+ #ifdef _WIN32
+         const int pending = WSAGetLastError() == WSAEWOULDBLOCK;
+ #else
+@@ -333,14 +390,23 @@ static psnr_client* open_client(const char* host, uint16_t port)
+             struct timeval tv = { timeout_ms / 1000, (timeout_ms % 1000) * 1000 };
+             int err = 0;
+             socklen_t len = sizeof err;
+-            if (select((int)s + 1, NULL, &wr, &ex, &tv) == 1 && FD_ISSET(s, &wr) &&
+-                getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len) == 0 && err == 0)
++            const int sel = select((int)s + 1, NULL, &wr, &ex, &tv);
++            const int so = getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len);
++#ifdef __PROSPERO__
++            fprintf(stderr, "[psnr] select -> %d (w %d x %d) SO_ERROR %d/%d\n", sel, FD_ISSET(s, &wr) ? 1 : 0, FD_ISSET(s, &ex) ? 1 : 0, so, err);
++#endif
++            if (sel == 1 && FD_ISSET(s, &wr) && so == 0 && err == 0)
+                 break;
+         }
++#ifdef __PROSPERO__
++        fprintf(stderr, "[psnr] %s:%u: connect failed (errno %d)\n", host, port, errno);
++#endif
+         sock_close(s);
+         s = BAD_SOCK;
+     }
++#ifndef __PROSPERO__
+     freeaddrinfo(res);
++#endif
+     if (s == BAD_SOCK) return NULL;
+ 
+     {   /* small request/reply frames: don't let Nagle sit on them */
+@@ -351,6 +417,9 @@ static psnr_client* open_client(const char* host, uint16_t port)
+     { u_long nb = 1; ioctlsocket(s, FIONBIO, &nb); }
+ #else
+     fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
++#ifdef __PROSPERO__
++    ps5_set_nbio(s, 1);
++#endif
+ #endif
+ 
+     psnr_client* c = (psnr_client*)calloc(1, sizeof(psnr_client));
+@@ -431,6 +500,9 @@ int psnr_account_call(const char* host, uint16_t port, uint8_t type, const void*
+     psnr_client* c = open_client(host, port);
+     if (!c) return -1;
+     int r = psnr_call(c, type, body, len, reply, timeout_ms);
++#ifdef __PROSPERO__
++    fprintf(stderr, "[psnr] account call 0x%02x -> %d\n", type, r);
++#endif
+     psnr_close(c);
+     return r;
+ }
+diff --git a/libs/network/psnr/psnr.h b/libs/network/psnr/psnr.h
+index 70fb32e6..86c16d2a 100644
+--- a/libs/network/psnr/psnr.h
++++ b/libs/network/psnr/psnr.h
+@@ -33,11 +33,12 @@ enum {
+     PSNR_RECORD_SCORE = 0x20, PSNR_GET_RANKING = 0x21, PSNR_GET_RANKING_BY_ID = 0x22,
+     PSNR_GET_FRIENDS = 0x40, PSNR_SET_PRESENCE = 0x41,
+     PSNR_REGISTER = 0x50, PSNR_LOGIN = 0x51, PSNR_CHANGE_PASSWORD = 0x52,
++    PSNR_LINK_START = 0x53, PSNR_LINK_POLL = 0x54,   /* device link: sign in with a code approved on the web */
+     PSNR_FRIEND_REQUEST = 0x60, PSNR_FRIEND_ACCEPT = 0x61, PSNR_FRIEND_DECLINE = 0x62, PSNR_FRIEND_REMOVE = 0x63,
+     PSNR_BLOCK = 0x64, PSNR_UNBLOCK = 0x65, PSNR_GET_FRIEND_LIST = 0x66,
+ 
+     PSNR_HELLO_ACK = 0x81, PSNR_CHALLENGE_ACK = 0x83, PSNR_ROOM_JOINED = 0x90, PSNR_ROOM_LIST = 0x91,
+-    PSNR_OK = 0x93, PSNR_SCORE_RECORDED = 0xB0, PSNR_RANKING = 0xB1, PSNR_FRIENDS = 0xC0, PSNR_ACCOUNT_OK = 0xD0, PSNR_FRIEND_LIST = 0xD1,
++    PSNR_OK = 0x93, PSNR_SCORE_RECORDED = 0xB0, PSNR_RANKING = 0xB1, PSNR_FRIENDS = 0xC0, PSNR_ACCOUNT_OK = 0xD0, PSNR_FRIEND_LIST = 0xD1, PSNR_LINK_CODE = 0xD2,
+     PSNR_ERROR = 0x8F,
+ 
+     PSNR_MEMBER_JOINED = 0xA1, PSNR_MEMBER_LEFT = 0xA2, PSNR_ROOM_DATA = 0xA3,
+@@ -57,7 +58,8 @@ enum {
+     PSNR_E_NAME_TAKEN = 8, PSNR_E_NO_RELAY = 9,
+     PSNR_E_INVALID_NAME = 10, PSNR_E_ACCOUNT_TAKEN = 11, PSNR_E_WEAK_PASSWORD = 12, PSNR_E_REGISTRATION_OFF = 13,
+     PSNR_E_BAD_LOGIN = 14, PSNR_E_BUILD_REFUSED = 15, PSNR_E_AUTH_REQUIRED = 16, PSNR_E_NAME_RESERVED = 17,
+-    PSNR_E_TOO_MANY_TRIES = 18, PSNR_E_NOT_SIGNED_IN = 19
++    PSNR_E_TOO_MANY_TRIES = 18, PSNR_E_NOT_SIGNED_IN = 19, PSNR_E_NOT_VERIFIED = 20,
++    PSNR_E_LINK_PENDING = 21, PSNR_E_LINK_EXPIRED = 22, PSNR_E_LINK_OFF = 23
+ };
+ 
+ typedef struct psnr_client psnr_client;
+diff --git a/libs/network/sysNet.c b/libs/network/sysNet.c
+index f87b3657..8275f7c1 100644
+--- a/libs/network/sysNet.c
++++ b/libs/network/sysNet.c
+@@ -243,11 +243,31 @@ static int would_block(int32_t s, int32_t flags, short ev)
+     return host_poll(&p, 1, 0) == 0;
+ }
+ 
++#ifdef __PROSPERO__
++/* PS5: fcntl(O_NONBLOCK) is accepted and ignored on sockets (a connect returned at once, connected, and the first recv
++ * that should have said "nothing yet" blocked the thread for good). The console's socket layer takes the FreeBSD
++ * ioctl and its own SO_NBIO option (0x1200); set both. */
++#include <sys/ioctl.h>
++#include <sys/filio.h>
++static int ps5_set_nbio(int fd, int on)
++{
++    int v = on ? 1 : 0;
++    const int a = ioctl(fd, FIONBIO, &v);
++    const int b = setsockopt(fd, SOL_SOCKET, 0x1200, &v, sizeof v);
++    static int said;
++    if (!said) { said = 1; fprintf(stderr, "[net] non-blocking socket: ioctl %d, SO_NBIO %d\n", a, b); }
++    return (a == 0 || b == 0) ? 0 : -1;
++}
++#endif
+ static int set_nonblocking(host_socket_t fd, int on)
+ {
+ #ifdef _WIN32
+     u_long mode = on ? 1 : 0;
+     return ioctlsocket(fd, FIONBIO, &mode);
++#elif defined(__PROSPERO__)
++    int fl = fcntl(fd, F_GETFL, 0);
++    fcntl(fd, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
++    return ps5_set_nbio(fd, on);
+ #else
+     int fl = fcntl(fd, F_GETFL, 0);
+     return fcntl(fd, F_SETFL, on ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
+diff --git a/libs/system/cellGame.c b/libs/system/cellGame.c
+index 071b9ecd..7470eb0c 100644
+--- a/libs/system/cellGame.c
++++ b/libs/system/cellGame.c
+@@ -181,7 +181,13 @@ static s32 content_free_kb(void)
+             *slash = 0;
+         }
+     }
++#ifdef __PROSPERO__
++    /* The console's statvfs answers nothing for /data: report 8 GB free rather than none, or the game stops at
++     * "52MB of free HDD space is required". */
++    return 8 * 1024 * 1024;
++#else
+     return 0;
++#endif
+ }
+ 
+ /* ---------------------------------------------------------------------------
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index 6f531999..c355cf07 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -226,6 +226,7 @@ typedef struct vk_state {
+     u32              max_dim;         /* maxImageDimension2D of the device  */
+     int              windowed;
+     SDL_Window*      window;
++    unsigned         ps5_w, ps5_h;   /* PS5: the display surface's size (no window) */
+     const char*      inst_exts[16];
+     u32              inst_ext_count;
+     VkSurfaceKHR     surface;
+@@ -260,8 +261,15 @@ static char s_device_name[256];
+ /* ---------------------------------------------------------------------------
+  * Loading
+  * -------------------------------------------------------------------------*/
++#ifdef __PROSPERO__
++#include "vulkan/rsx_vk_ps5.inc"
++#endif
+ static int vk_load_library(void)
+ {
++#ifdef __PROSPERO__
++    pvkGetInstanceProcAddr = vk_icdGetInstanceProcAddr;
++    s_vk.lib = (void*)1;
++#else
+ #ifdef _WIN32
+     static const char* names[] = { "vulkan-1.dll" };
+ #elif defined(__APPLE__)
+@@ -282,6 +290,7 @@ static int vk_load_library(void)
+     pvkGetInstanceProcAddr =
+         (PFN_vkGetInstanceProcAddr)VK_DL_SYM(s_vk.lib, "vkGetInstanceProcAddr");
+     if (!pvkGetInstanceProcAddr) { VK_LOG("libvulkan has no vkGetInstanceProcAddr\n"); return -1; }
++#endif /* __PROSPERO__ */
+ #define LOAD_G(name) \
+     if (!(p##name = (PFN_##name)pvkGetInstanceProcAddr(VK_NULL_HANDLE, #name))) \
+         { VK_LOG("missing global function " #name "\n"); return -1; }
+@@ -2550,6 +2559,16 @@ static void vk_window_drop(const char* why)
+ static void vk_window_open(const char* title)
+ {
+     if (!vk_env_on("PS3RECOMP_VK_WINDOW")) return;
++#ifdef __PROSPERO__
++    (void)title;
++    s_vk.window = NULL;
++    s_vk.windowed = 1;
++    s_vk.inst_exts[0] = s_ps5_inst_exts[0];
++    s_vk.inst_exts[1] = s_ps5_inst_exts[1];
++    s_vk.inst_ext_count = 2;
++    VK_LOG("window: PS5 display plane\n");
++    return;
++#endif
+     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+         VK_LOG("window disabled, continuing headless: SDL video init failed: %s\n", SDL_GetError());
+         return;
+@@ -2638,8 +2657,8 @@ static int vk_create_swapchain(void)
+                   (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) ? 1 : 0;
+     VkExtent2D ext = caps.currentExtent;
+     if (ext.width == 0xFFFFFFFFu) {
+-        int w = 0, hh = 0;
+-        SDL_Vulkan_GetDrawableSize(s_vk.window, &w, &hh);
++        int w = (int)s_vk.ps5_w, hh = (int)s_vk.ps5_h;
++        if (s_vk.window) SDL_Vulkan_GetDrawableSize(s_vk.window, &w, &hh);
+         ext.width = (u32)w; ext.height = (u32)hh;
+         if (ext.width  < caps.minImageExtent.width)  ext.width  = caps.minImageExtent.width;
+         if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;
+@@ -4485,21 +4504,34 @@ static VkPipeline vk_eng_variant(vk_eng_pipe* P, u32 topo_idx)
+  * a disc of the requested diameter, and the output colour is scaled so the overlapping copies add up to the original
+  * brightness. Returns the number of instances, or 0 when the wide path is not available for this draw. */
+ #define VK_WIDE_MAX_INST 320u
+-static u32 vk_eng_wide_line(vk_eng_pipe* P, u32 topo_idx, float width_px, float vpw, float vph, VkPipeline* out_pipe)
++/* base_px: the width each copy is drawn at. 1 without the wideLines feature; with it, the driver's widest line, so a band
++ * wider than lineWidthRange (8 px on the PS5's RADV) is a few wide copies spaced a little under their width apart. */
++static u32 vk_eng_wide_line(vk_eng_pipe* P, u32 topo_idx, float width_px, float base_px, float vpw, float vph, VkPipeline* out_pipe)
+ {
+     if (!P->vs_hlsl || width_px < 1.5f || vpw < 1.0f || vph < 1.0f) return 0;
+-    if (width_px > 16.0f) width_px = 16.0f;
++    if (base_px < 1.0f) base_px = 1.0f;
++    base_px = floorf(base_px);
++    if (width_px > 16.0f * base_px) width_px = 16.0f * base_px;
+     width_px = floorf(width_px + 0.5f);   /* whole pixels: few variants, none ever replaced */
+-    if (width_px < 2.0f) return 0;
+-    const float R = width_px * 0.575f;   /* a little wider than asked: the copies thin out toward the edge */
++    if (width_px < base_px + 1.0f) return 0;
++    const int step = base_px > 1.0f ? (int)(base_px * 0.75f) : 1;
++    /* Offsets in a disc on a grid of `step` pixels; the band reaches R + base/2 either side of the line. */
++    const float R = base_px > 1.0f ? (width_px - base_px) * 0.5f : width_px * 0.575f;
+     int ox[VK_WIDE_MAX_INST], oy[VK_WIDE_MAX_INST];
+     u32 n = 0;
+-    const int ir = (int)(R + 0.5f);
++    const int ir = (int)(R / (float)step + 0.5f);
+     for (int j = -ir; j <= ir; j++)
+         for (int i = -ir; i <= ir; i++)
+-            if ((float)(i * i + j * j) <= R * R + 0.25f && n < VK_WIDE_MAX_INST) { ox[n] = i; oy[n] = j; n++; }
++            if ((float)((i * i + j * j) * step * step) <= R * R + 0.25f * (float)(step * step) && n < VK_WIDE_MAX_INST) {
++                ox[n] = i * step; oy[n] = j * step; n++;
++            }
+     if (n < 2) return 0;
+-    const u32 key = ((u32)(width_px * 4.0f) << 20) ^ ((u32)vpw << 10) ^ (u32)vph ^ 0x80000000u;
++    /* Copies covering the middle of a horizontal band (the disc is symmetric, so any direction): their count is the scale
++     * that keeps the middle at the colour the game asked for. */
++    u32 middle = 0;
++    for (u32 k = 0; k < n; k++) if ((float)abs(oy[k]) * 2.0f < base_px || (base_px <= 1.0f && oy[k] == 0)) middle++;
++    if (!middle) middle = 1;
++    const u32 key = ((u32)(width_px * 4.0f) << 20) ^ ((u32)base_px << 26) ^ ((u32)vpw << 10) ^ (u32)vph ^ 0x80000000u;
+     u32 slot = VK_WIDE_SLOTS;
+     for (u32 w = 0; w < VK_WIDE_SLOTS; w++) if (P->wide[w].key == key) slot = w;
+     if (slot < VK_WIDE_SLOTS && !P->wide[slot].vs) return 0;   /* translation failed before: stay a thin line */
+@@ -4524,7 +4556,7 @@ static u32 vk_eng_wide_line(vk_eng_pipe* P, u32 topo_idx, float width_px, float
+         /* A pixel inside the band is covered by about the band's width in copies: scale by the inverse. */
+         /* The middle of the band is covered by 2*ir+1 copies; scaling by their count keeps the middle at the colour the game asked for
+          * (no channel clips, so the hue stays) while the edges fade. */
+-        const float scale = 1.0f / (float)(2 * ir + 1);
++        const float scale = 1.0f / (float)middle;
+         used += (size_t)snprintf(text + used, cap - used,
+             "};\nVSOutput main(VSInput input, uint wl_iid : SV_InstanceID) {\n"
+             "    VSOutput o = vs_core(input);\n"
+@@ -4535,7 +4567,7 @@ static u32 vk_eng_wide_line(vk_eng_pipe* P, u32 topo_idx, float width_px, float
+         free(text);
+         if (bad) { P->wide[slot].vs = VK_NULL_HANDLE; P->wide[slot].key = key; return 0; }
+         P->wide[slot].key = key;
+-        { static int logged = 0; if (logged++ < 4) VK_LOG("wide lines: %.1f px as %u instances (viewport %.0fx%.0f)\n", width_px, n, vpw, vph); }
++        { static int logged = 0; if (logged++ < 4) VK_LOG("wide lines: %.1f px as %u instances of %.0f px (viewport %.0fx%.0f)\n", width_px, n, base_px, vpw, vph); }
+     }
+     *out_pipe = vk_eng_variant_ex(P, topo_idx, P->wide[slot].vs, &P->wide[slot].pipe[topo_idx]);
+     return *out_pipe ? n : 0;
+@@ -5099,15 +5131,27 @@ static void vk_eng_draw(void* user, rsx_topology topology, const void* vertices,
+     {
+         static int force_wide = -1;
+         if (force_wide < 0) force_wide = getenv("RSX_FORCE_WIDE_LINES") != NULL;
+-        if ((topology == RSX_TOPOLOGY_LINES || topology == RSX_TOPOLOGY_LINE_STRIP) && (force_wide || !s_vk.wide_lines_ok)) {
++        /* Also when the width wanted is beyond the driver's lineWidthRange (8 px on the PS5's RADV): a 9 px beam at 3x
++         * render scale wants 27 px, and the clamp drew it at a third of that. */
++        if ((topology == RSX_TOPOLOGY_LINES || topology == RSX_TOPOLOGY_LINE_STRIP) &&
++            (force_wide || !s_vk.wide_lines_ok || s_e2.line_width * fy > s_vk.line_width_max)) {
+             VkPipeline wp = VK_NULL_HANDLE;
+-            const u32 inst = vk_eng_wide_line(P, (u32)topology - 1u, s_e2.line_width * fy, vp.width, vp.height, &wp);
++            const float base = (s_vk.wide_lines_ok && !force_wide) ? s_vk.line_width_max : 1.0f;
++            const u32 inst = vk_eng_wide_line(P, (u32)topology - 1u, s_e2.line_width * fy, base, vp.width, vp.height, &wp);
+             if (inst) { pipe = wp; wide_instances = inst; }
+         }
+     }
+-    float line_width=(s_vk.wide_lines_ok&&wide_instances==1)?s_e2.line_width*fy:1.0f;
++    float line_width=!s_vk.wide_lines_ok?1.0f:wide_instances==1?s_e2.line_width*fy:s_vk.line_width_max;
+     if(line_width<1.0f) line_width=1.0f;
+     if(line_width>s_vk.line_width_max) line_width=s_vk.line_width_max;
++    if (topology == RSX_TOPOLOGY_LINES || topology == RSX_TOPOLOGY_LINE_STRIP) {
++        static int logged = 0;
++        if (logged < 12 && s_e2.line_width > 1.0f) {
++            logged++;
++            VK_LOG("line draw: guest width %.2f px, scale %.2fx%.2f, drawn %.2f px (wideLines %d, max %.1f, instances %u, target %ux%u)\n",
++                   s_e2.line_width, fx, fy, line_width, s_vk.wide_lines_ok, s_vk.line_width_max, wide_instances, w, h);
++        }
++    }
+     vk_eng_record_draw_state(pipe,&vp,&sc,s_e2.stencil_ref&0xFFu,line_width,s_e2.depth_bounds[0],s_e2.depth_bounds[1]);
+     pvkCmdBindDescriptorSets(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              P->cube_mask ? s_e2.split_pipe_layout : s_g.pipe_layout,
+@@ -5302,7 +5346,15 @@ static int vk_init_all(u32 width, u32 height, const char* title)
+     if (s_vk.windowed) {
+         if (vk_load_wsi_instance_functions()) {
+             vk_window_drop("the driver has no surface functions");
+-        } else if (!SDL_Vulkan_CreateSurface(s_vk.window, s_vk.instance, &s_vk.surface)) {
++        }
++#ifdef __PROSPERO__
++        else if (vk_ps5_create_surface()) {
++            vk_window_drop("no PS5 display surface");
++        }
++        else if (0) {
++#else
++        else if (!SDL_Vulkan_CreateSurface(s_vk.window, s_vk.instance, &s_vk.surface)) {
++#endif
+             char why[256];
+             snprintf(why, sizeof why, "SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
+             vk_window_drop(why);
+@@ -5551,6 +5603,9 @@ void rsx_vulkan_backend_get_debug_stats(rsx_debug_stats* out) {
+ int rsx_vulkan_backend_display_hz(void)
+ {
+     SDL_DisplayMode m;
++#ifdef __PROSPERO__
++    if (!s_vk.window) return s_vk.ps5_w ? 60 : 0;   /* the display surface's mode: 59.94 Hz */
++#endif
+     if (!s_vk.window) return 0;
+     const int idx = SDL_GetWindowDisplayIndex(s_vk.window);
+     if (idx < 0 || SDL_GetCurrentDisplayMode(idx, &m) != 0) return 0;
+diff --git a/libs/video/vulkan/rsx_vk_ps5.inc b/libs/video/vulkan/rsx_vk_ps5.inc
+new file mode 100644
+index 00000000..a40d8cfe
+--- /dev/null
++++ b/libs/video/vulkan/rsx_vk_ps5.inc
+@@ -0,0 +1,71 @@
++/* PS5: no window system and no Vulkan loader. RADV is linked into the title (PS5_Vulkan), its
++ * entry point is vk_icdGetInstanceProcAddr, and the screen is a VK_KHR_display plane surface.
++ * Included by rsx_vulkan_backend.c under __PROSPERO__ only. */
++
++VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* name);
++
++static const char* s_ps5_inst_exts[] = { "VK_KHR_surface", "VK_KHR_display" };
++
++/* The display mode: 3840x2160 when the TV has it (FP_PS5_DISPLAY=WxH picks another), else the first mode listed. */
++static int vk_ps5_create_surface(void)
++{
++#define PS5_FN(name) PFN_##name name##_ = (PFN_##name)pvkGetInstanceProcAddr(s_vk.instance, #name); \
++    if (!name##_) { VK_LOG("ps5: missing " #name "\n"); return -1; }
++    PS5_FN(vkEnumeratePhysicalDevices)
++    PS5_FN(vkGetPhysicalDeviceDisplayPropertiesKHR)
++    PS5_FN(vkGetPhysicalDeviceDisplayPlanePropertiesKHR)
++    PS5_FN(vkGetDisplayModePropertiesKHR)
++    PS5_FN(vkGetDisplayPlaneSupportedDisplaysKHR)
++    PS5_FN(vkGetDisplayPlaneCapabilitiesKHR)
++    PS5_FN(vkCreateDisplayPlaneSurfaceKHR)
++#undef PS5_FN
++    VkPhysicalDevice phys[4]; u32 np = 4;
++    if (vkEnumeratePhysicalDevices_(s_vk.instance, &np, phys) < 0 || np == 0) { VK_LOG("ps5: no physical device\n"); return -1; }
++    VkPhysicalDevice pd = phys[0];
++
++    VkDisplayPropertiesKHR dp[4]; u32 nd = 4;
++    if (vkGetPhysicalDeviceDisplayPropertiesKHR_(pd, &nd, dp) < 0 || nd == 0) { VK_LOG("ps5: no display\n"); return -1; }
++    VkDisplayKHR display = dp[0].display;
++
++    VkDisplayModePropertiesKHR modes[64]; u32 nm = 64;
++    if (vkGetDisplayModePropertiesKHR_(pd, display, &nm, modes) < 0 || nm == 0) { VK_LOG("ps5: no display mode\n"); return -1; }
++    u32 pick = 0, want_w = 3840, want_h = 2160;   /* the TV's own 4K mode; every output size is scaled to it */
++    { const char* e = getenv("FP_PS5_DISPLAY"); if (e) sscanf(e, "%ux%u", &want_w, &want_h); }
++    for (u32 i = 0; i < nm; i++) {
++        VK_LOG("ps5: display mode %u: %ux%u @ %u mHz\n", i, modes[i].parameters.visibleRegion.width,
++               modes[i].parameters.visibleRegion.height, modes[i].parameters.refreshRate);
++        if (modes[i].parameters.visibleRegion.width == want_w && modes[i].parameters.visibleRegion.height == want_h) pick = i;
++    }
++    VkExtent2D ext = modes[pick].parameters.visibleRegion;
++
++    VkDisplayPlanePropertiesKHR planes[16]; u32 npl = 16;
++    vkGetPhysicalDeviceDisplayPlanePropertiesKHR_(pd, &npl, planes);
++    u32 plane = UINT32_MAX;
++    for (u32 i = 0; i < npl && plane == UINT32_MAX; i++) {
++        VkDisplayKHR ds[8]; u32 n = 8;
++        if (vkGetDisplayPlaneSupportedDisplaysKHR_(pd, i, &n, ds) < 0) continue;
++        for (u32 j = 0; j < n; j++) if (ds[j] == display) { plane = i; break; }
++    }
++    if (plane == UINT32_MAX) { VK_LOG("ps5: no plane for the display\n"); return -1; }
++
++    VkDisplayPlaneCapabilitiesKHR cap;
++    vkGetDisplayPlaneCapabilitiesKHR_(pd, modes[pick].displayMode, plane, &cap);
++    VkDisplayPlaneAlphaFlagBitsKHR alpha = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
++    if (!(cap.supportedAlpha & VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR)) {
++        if (cap.supportedAlpha & VK_DISPLAY_PLANE_ALPHA_GLOBAL_BIT_KHR) alpha = VK_DISPLAY_PLANE_ALPHA_GLOBAL_BIT_KHR;
++        else if (cap.supportedAlpha & VK_DISPLAY_PLANE_ALPHA_PER_PIXEL_BIT_KHR) alpha = VK_DISPLAY_PLANE_ALPHA_PER_PIXEL_BIT_KHR;
++        else alpha = VK_DISPLAY_PLANE_ALPHA_PER_PIXEL_PREMULTIPLIED_BIT_KHR;
++    }
++    VkDisplaySurfaceCreateInfoKHR si = {
++        .sType = VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR,
++        .displayMode = modes[pick].displayMode, .planeIndex = plane,
++        .planeStackIndex = planes[plane].currentStackIndex,
++        .transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, .globalAlpha = 1.0f,
++        .alphaMode = alpha, .imageExtent = ext,
++    };
++    VkResult r = vkCreateDisplayPlaneSurfaceKHR_(s_vk.instance, &si, NULL, &s_vk.surface);
++    if (r != VK_SUCCESS) { VK_LOG("ps5: vkCreateDisplayPlaneSurfaceKHR failed (%d)\n", (int)r); return -1; }
++    s_vk.ps5_w = ext.width; s_vk.ps5_h = ext.height;
++    VK_LOG("ps5: display surface %ux%u on plane %u\n", ext.width, ext.height, plane);
++    return 0;
++}
+diff --git a/runtime/memory/vm.h b/runtime/memory/vm.h
+index 4d7e78ad..a91954d9 100644
+--- a/runtime/memory/vm.h
++++ b/runtime/memory/vm.h
+@@ -22,11 +22,18 @@
+ #include <string.h>
+ #include <assert.h>
+ 
++#ifdef __PROSPERO__
++  #include <stdio.h>
++  #include <ps5platform/shm.h>
++#endif
+ #ifdef _WIN32
+   #define WIN32_LEAN_AND_MEAN
+   #include <windows.h>
+ #else
+   #include <sys/mman.h>
++#ifndef MAP_NORESERVE
++#define MAP_NORESERVE 0
++#endif
+   #include <signal.h>
+   #include <unistd.h>
+ #endif
+@@ -208,6 +215,27 @@ static inline int32_t vm_init(void)
+         return CELL_ENOMEM;
+     }
+ 
++#elif defined(__PROSPERO__)
++    /* PS5: anonymous memory comes out of the title's small flexible budget (a few hundred MB). The guest's
++     * 4 GB is one direct-memory object mapped read-write into a 4 GB-aligned reserved range, all at once:
++     * no commit-on-fault, and vm_commit / vm_protect have nothing to do (ps5platform/shm.h). */
++    {
++        static struct ps5_shm guest;
++        void* base = NULL;
++        void* view = NULL;
++        /* A 4 GB alignment is refused (0x80020016): reserve 8 GB and place the guest on the 4 GB boundary inside. */
++        void* range = NULL;
++        int r = ps5_vrange_reserve((size_t)VM_TOTAL_SIZE * 2, NULL, 0x10000, &range);
++        if (r != 0) { fprintf(stderr, "[vm] ps5_vrange_reserve 8 GB failed: 0x%x\n", r); return CELL_ENOMEM; }
++        base = (void*)(((uintptr_t)range + (uintptr_t)VM_TOTAL_SIZE - 1u) & ~((uintptr_t)VM_TOTAL_SIZE - 1u));
++        fprintf(stderr, "[vm] reserved 8 GB at %p, guest at %p\n", range, base);
++        r = ps5_shm_create((size_t)VM_TOTAL_SIZE, &guest);
++        if (r != 0) { fprintf(stderr, "[vm] ps5_shm_create 4 GB failed: 0x%x\n", r); return CELL_ENOMEM; }
++        r = ps5_shm_map(&guest, 0, (size_t)VM_TOTAL_SIZE, base, PS5_SHM_READ | PS5_SHM_WRITE, PS5_SHM_FIXED, &view);
++        if (r != 0 || view != base) { fprintf(stderr, "[vm] ps5_shm_map failed: 0x%x\n", r); return CELL_ENOMEM; }
++        vm_base = (uint8_t*)base;
++        fprintf(stderr, "[vm] guest 4 GB in direct memory at %p\n", base);
++    }
+ #else /* POSIX */
+     /* Over-map and trim: ask for twice the space, keep the 4 GB aligned window
+      * inside it, and give the head and tail back. mmap can hand back part of a
+@@ -277,6 +305,8 @@ static inline void vm_shutdown(void)
+ 
+ #ifdef _WIN32
+     VirtualFree(vm_base, 0, MEM_RELEASE);
++#elif defined(__PROSPERO__)
++    /* kept for the life of the title */
+ #else
+     munmap(vm_base, (size_t)VM_TOTAL_SIZE);
+ #endif
+@@ -296,6 +326,8 @@ static inline int32_t vm_commit(uint32_t addr, uint32_t size)
+ #ifdef _WIN32
+     if (!VirtualAlloc(vm_base + addr, size, MEM_COMMIT, PAGE_READWRITE))
+         return CELL_ENOMEM;
++#elif defined(__PROSPERO__)
++    (void)addr;   /* all of it is mapped read-write at vm_init */
+ #else
+     if (vm__mprotect_pages(addr, size, PROT_READ | PROT_WRITE) != 0)
+         return CELL_ENOMEM;
+@@ -320,6 +352,8 @@ static inline int32_t vm_protect(uint32_t addr, uint32_t size, int read, int wri
+     DWORD old;
+     if (!VirtualProtect(vm_base + addr, size, prot, &old))
+         return CELL_EFAULT;
++#elif defined(__PROSPERO__)
++    (void)addr; (void)read; (void)write; (void)exec;
+ #else
+     int prot = PROT_NONE;
+     if (read)  prot |= PROT_READ;
+diff --git a/runtime/platform/win32_compat.c b/runtime/platform/win32_compat.c
+index aa296266..114cd45a 100644
+--- a/runtime/platform/win32_compat.c
++++ b/runtime/platform/win32_compat.c
+@@ -40,6 +40,9 @@
+ #include <signal.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#ifndef MAP_NORESERVE
++#define MAP_NORESERVE 0
++#endif
+ #include <sys/resource.h>
+ #include <sys/time.h>
+ #include <sys/stat.h>   /* GetFileAttributesA */
+@@ -79,6 +82,8 @@ void* ps3_vm_reserve_aligned(uint64_t size)
+  * compile-time constant there, so this is only ever evaluated at run time. */
+ #if defined(__linux__)
+ #  define PS3_SUSPEND_SIGNAL (SIGRTMIN + 4)
++#elif defined(__PROSPERO__) || defined(__FreeBSD__)
++#  define PS3_SUSPEND_SIGNAL SIGUSR2
+ #endif
+ 
+ /* ---------------------------------------------------------------------------
+@@ -1560,7 +1565,19 @@ static int os_region(uintptr_t addr, uintptr_t* base, size_t* size, int* prot,
+                      uintptr_t* next)
+ {
+     *base = 0; *size = 0; *prot = 0; *next = 0;
+-#if defined(__APPLE__)
++#if defined(__PROSPERO__)
++    /* PS5: no region query; the only mapping this shim is asked about is the guest's 4 GB, which vm_init maps
++     * read-write whole (runtime/memory/vm.h). Anything else reads as unmapped. */
++    {
++        extern uint8_t* vm_base;
++        const uintptr_t b = (uintptr_t)vm_base;
++        if (b && addr >= b && addr < b + 0x100000000ull) {
++            *base = b; *size = (size_t)0x100000000ull; *prot = PROT_READ | PROT_WRITE;
++            return 1;
++        }
++        return 0;
++    }
++#elif defined(__APPLE__)
+     /* mach_vm_region searches UPWARDS from the address it is given and reports
+      * where it landed, so one call answers both questions: a base above the
+      * address means nothing is mapped at it, and that base is the gap's end. */
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index 2811d2aa..9e6a3750 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -1290,6 +1290,11 @@ static inline int vm_oob(uint32_t a, uint32_t n)
+ extern "C" PPU_THREAD_LOCAL ppu_context* g_active_ctx;
+ extern "C" void ppu_dump_guest_stack(ppu_context*, const char*);
+ extern "C" uint32_t g_null_sweep_hi = 0;   /* 0 = not sweeping */
++/* The store fast path's one gate (vm_store_plain): zero only while no store diagnostic is armed, ppu_vm_size is 0
++ * (unchecked), no barrier watch and no null sweep. It starts closed; the slow path reopens it once all of those are
++ * clear (vm_store_gate_refresh), and whatever arms one of them closes it (g_vm_store_gate = 1). Four loads and
++ * compares on every guest store became one: vm_write32 was 11% of the main PPU thread. */
++extern "C" uint32_t g_vm_store_gate = 1;
+ static uint32_t g_null_sweep_last = 0;
+ static unsigned g_null_sweep_tid = 0;
+ static int vm_null_store_report(uint32_t a, uint32_t v, int width, void* ra)
+@@ -1300,7 +1305,7 @@ static int vm_null_store_report(uint32_t a, uint32_t v, int width, void* ra)
+     if (!en) return 0;                                    /* let it land */
+     { static int sweep = -1;
+       if (sweep < 0) { const char* e = getenv("PS3_NULL_SWEEP"); sweep = e ? 1 : 0; }
+-      if (sweep) { g_null_sweep_hi = 1; g_null_sweep_last = a;
++      if (sweep) { g_null_sweep_hi = 1; g_vm_store_gate = 1; g_null_sweep_last = a;
+                    g_null_sweep_tid = g_active_ctx
+                                     ? (unsigned)g_active_ctx->thread_id : 0u; } }
+     { static long n = 0;
+@@ -1944,15 +1949,27 @@ extern "C" void ppu_ww_note_atomic(uint32_t ea, uint32_t val, int width, void* r
+ /* Stores that need none of the checks below: no store diagnostic armed, an ordinary mapped address
+  * (not the null page, not a raw-SPU window), no null-sweep in progress, and no SPU reservation on the
+  * line. Same conditions as vm_st_ok in ppu_recomp.h, kept out of line so the lifted code stays small. */
+-static inline __attribute__((always_inline)) int vm_store_plain(uint32_t ea, uint32_t n)
++static inline __attribute__((always_inline)) int vm_store_plain_full(uint32_t ea, uint32_t n)
+ {
+     return __builtin_expect(vm_store_inline_ok, 1) && ea >= 0x10000u && ea < 0xE0000000u &&
+            (ppu_vm_size == 0 || (uint64_t)ea + n <= ppu_vm_size) &&
+            __builtin_expect(!g_barrier_sync_watch && !g_null_sweep_hi, 1) &&
+            !(s_coh_armed && ((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u));
+ }
++/* The hot form: the gate stands for the first four conditions. */
++static inline __attribute__((always_inline)) int vm_store_plain(uint32_t ea, uint32_t n)
++{
++    (void)n;
++    return __builtin_expect(!g_vm_store_gate, 1) && ea - 0x10000u < 0xDFFF0000u &&
++           !(s_coh_armed && ((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u));
++}
++static inline void vm_store_gate_refresh(void)
++{
++    g_vm_store_gate = !(vm_store_inline_ok && ppu_vm_size == 0 && !g_barrier_sync_watch && !g_null_sweep_hi);
++}
+ static __attribute__((noinline)) void vm_write8_slow(uint64_t a, uint8_t v) {
+-    if (vm_store_plain((uint32_t)a, 1)) { *(uint8_t*)(vm_base + (uint32_t)a) = v; return; }
++    vm_store_gate_refresh();
++    if (vm_store_plain_full((uint32_t)a, 1)) { *(uint8_t*)(vm_base + (uint32_t)a) = v; return; }
+     barrier_watch_hit((uint32_t)a, v, 1, __builtin_return_address(0)); if (vm_oob((uint32_t)a,1) || vm_null_store((uint32_t)a, v, 1, __builtin_return_address(0))) return;
+ #ifdef _WIN32
+     /* PT detector: does this byte-write turn its word into the hunted truncated value? */
+@@ -1970,7 +1987,8 @@ void vm_write8 (uint64_t a, uint8_t  v) {
+ }
+ 
+ static __attribute__((noinline)) void vm_write16_slow(uint64_t a, uint16_t v) {
+-    if (vm_store_plain((uint32_t)a, 2)) { const uint16_t b = __builtin_bswap16(v); if (!((uint32_t)a & 1u)) __atomic_store_n((uint16_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED); else memcpy(vm_base + (uint32_t)a, &b, 2); return; }
++    vm_store_gate_refresh();
++    if (vm_store_plain_full((uint32_t)a, 2)) { const uint16_t b = __builtin_bswap16(v); if (!((uint32_t)a & 1u)) __atomic_store_n((uint16_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED); else memcpy(vm_base + (uint32_t)a, &b, 2); return; }
+     barrier_watch_hit((uint32_t)a, v, 2, __builtin_return_address(0)); if (vm_oob((uint32_t)a,2) || vm_null_store((uint32_t)a, v, 2, __builtin_return_address(0))) return;
+     v = __builtin_bswap16(v); VM_WRITE_COH(a, &v, 2); }
+ /* Hot path: small enough to be a leaf; everything unusual is a tail call into the slow body above. */
+@@ -1980,7 +1998,8 @@ void vm_write16(uint64_t a, uint16_t v) {
+ }
+ 
+ static __attribute__((noinline)) void vm_write32_slow(uint64_t a, uint32_t v) {
+-    if (vm_store_plain((uint32_t)a, 4)) {
++    vm_store_gate_refresh();
++    if (vm_store_plain_full((uint32_t)a, 4)) {
+         const uint32_t b = __builtin_bswap32(v);
+         if (!((uint32_t)a & 3u)) __atomic_store_n((uint32_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED);
+         else memcpy(vm_base + (uint32_t)a, &b, 4);
+@@ -2005,7 +2024,8 @@ void vm_write32(uint64_t a, uint32_t v) {
+ }
+ 
+ static __attribute__((noinline)) void vm_write64_slow(uint64_t a, uint64_t v) {
+-    if (vm_store_plain((uint32_t)a, 8)) {
++    vm_store_gate_refresh();
++    if (vm_store_plain_full((uint32_t)a, 8)) {
+         const uint64_t b = __builtin_bswap64(v);
+         if (!((uint32_t)a & 7u)) __atomic_store_n((uint64_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED);
+         else memcpy(vm_base + (uint32_t)a, &b, 8);
+diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
+index 4ec47765..bc79ab9f 100644
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -548,8 +548,8 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
+     { static int s_ae = -1; static uint32_t s_aea;
+       if (s_ae < 0) { const char* e = getenv("SPU_ATOM_EA");
+         s_aea = e ? (uint32_t)strtoul(e, 0, 16) & ~127u : 0; s_ae = s_aea ? 1 : 0;
+-        if (s_ae == 1) { extern uint32_t g_barrier_sync_watch;
+-            g_barrier_sync_watch = s_aea; } /* arm PUTLLC OK/FAIL verdict log */ }
++        if (s_ae == 1) { extern uint32_t g_barrier_sync_watch, g_vm_store_gate;
++            g_barrier_sync_watch = s_aea; g_vm_store_gate = 1; } /* arm PUTLLC OK/FAIL verdict log */ }
+       if (s_ae == 1 && ((uint32_t)ea & ~127u) == s_aea) {
+           static int _n = 0, s_cap = -1;
+           /* SPU_ATOM_EA_MAX=<n>: lines to print (default 48, 0 = unlimited). */
+diff --git a/runtime/syscalls/lv2_register.c b/runtime/syscalls/lv2_register.c
+index 1f6fa1b5..7f9c4efe 100644
+--- a/runtime/syscalls/lv2_register.c
++++ b/runtime/syscalls/lv2_register.c
+@@ -2611,6 +2611,12 @@ void lv2_init_syscalls(void)
+ #include <time.h>
+ #include <unistd.h>
+ #include <sys/syscall.h>
++#if defined(__FreeBSD__)
++#include <pthread_np.h>
++#define SCP_TID() ((uint32_t)pthread_getthreadid_np())
++#else
++#define SCP_TID() ((uint32_t)syscall(SYS_gettid))
++#endif
+ #define SCP_N 512
+ static struct { uint32_t tid, num, lr; uint64_t count, ns; } s_scp[SCP_N];
+ static pthread_mutex_t s_scp_mtx = PTHREAD_MUTEX_INITIALIZER;
+@@ -2619,8 +2625,8 @@ static uint64_t scp_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC
+ static void scp_record(uint32_t num, uint32_t lr, uint64_t ns)
+ {
+     { static uint64_t long_ns = 0; if (!long_ns) { const char* e = getenv("FP_SYSCALL_LONG_MS"); long_ns = (e ? (uint64_t)atoi(e) : 60) * 1000000ull; }
+-      if (ns >= long_ns) fprintf(stderr, "[scprof-long] tid=%u sys=%u lr=0x%08X ms=%.1f\n", (uint32_t)syscall(SYS_gettid), num, lr, ns / 1e6); }
+-    uint32_t tid = (uint32_t)syscall(SYS_gettid);
++      if (ns >= long_ns) fprintf(stderr, "[scprof-long] tid=%u sys=%u lr=0x%08X ms=%.1f\n", SCP_TID(), num, lr, ns / 1e6); }
++    uint32_t tid = SCP_TID();
+     pthread_mutex_lock(&s_scp_mtx);
+     int i = 0;
+     for (; i < SCP_N && s_scp[i].count; i++)
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index b75deafa..d406cd26 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -134,6 +134,38 @@ static uint64_t usleep_poll_cap(uint32_t lr, uint64_t usec)
+     return usec;
+ }
+ 
++
++#ifdef _WIN32
++#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
++#endif
++/* Sleep usec on Windows with a per-thread high-resolution waitable timer (Windows 10 1803 and later; an ordinary timer
++ * before that). Sleep() and an ordinary timer wait at least until the next tick of the system timer. */
++void ps3_host_sleep_us(uint64_t usec)
++{
++    static __declspec(thread) HANDLE timer;
++    static __declspec(thread) int tried;
++    if (!tried) {
++        tried = 1;
++        timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++        if (!timer) timer = CreateWaitableTimerW(NULL, TRUE, NULL);
++    }
++    if (timer) {
++        LARGE_INTEGER due;
++        due.QuadPart = -((LONGLONG)usec * 10); /* 100 ns units, negative = relative */
++        if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) { WaitForSingleObject(timer, INFINITE); return; }
++    }
++    Sleep((DWORD)((usec + 999) / 1000));
++}
++#else
++#include <time.h>
++void ps3_host_sleep_us(uint64_t usec)
++{
++    struct timespec ts = { (time_t)(usec / 1000000u), (long)(usec % 1000000u) * 1000L };
++    nanosleep(&ts, NULL);
++}
++#endif
++
+ int64_t sys_timer_usleep(ppu_context* ctx)
+ {
+     uint64_t usec = usleep_poll_cap((uint32_t)ctx->lr, LV2_ARG_U64(ctx, 0));
+@@ -243,18 +275,10 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+         ppu_log_host_chain("usleep1ms"); } }
+ 
+ #ifdef _WIN32
+-    /* Use high-resolution sleep via waitable timer for better precision */
++    /* One high-resolution waitable timer per thread (ps3_host_sleep_us). Creating and closing an ordinary timer on
++     * every call cost a kernel object per poll and rounded each wait up to the next timer tick. */
+     if (usec >= 1000) {
+-        HANDLE timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+-        if (timer) {
+-            LARGE_INTEGER due;
+-            due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
+-            SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+-            WaitForSingleObject(timer, INFINITE);
+-            CloseHandle(timer);
+-        } else {
+-            Sleep((DWORD)(usec / 1000));
+-        }
++        ps3_host_sleep_us(usec);
+     } else if (usec > 0) {
+         /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
+          * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies

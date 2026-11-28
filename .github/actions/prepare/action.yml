@@ -75,6 +75,9 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-ts-mutex.diff
         # Counters and timers that only feed the diagnostic log are built only into dev builds (FP_DIAGNOSTICS).
         git apply --whitespace=nowarn ../../patches/ps3recomp-diag-switch.diff
+        # PS5 platform code (fenced __PROSPERO__), a one-word gate on the guest store fast path, a high-resolution Windows sleep,
+        # wide lines past the driver's lineWidthRange, controller-count START prompts and the psnr device link (sign in with a code).
+        git apply --whitespace=nowarn ../../patches/ps3recomp-ps5-perf.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
@@ -100,4 +103,7 @@ runs:
         if [ "${{ inputs.inline-stores }}" = "true" ]; then python3 tools/lift_inline_stores.py private/lift/game; fi
     - name: Hook the native menu bridge into the lifted sources
       shell: bash
-      run: python3 tools/apply_menu_bridge.py private/lift
+      run: |
+        python3 tools/apply_menu_bridge.py private/lift
+        # C linkage for the lifted functions: the same names on every ABI, so one PGO profile fits clang, clang-cl and the PS5 (pgo/).
+        python3 tools/lift_c_linkage.py private/lift/game

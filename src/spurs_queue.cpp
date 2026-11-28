@@ -13,6 +13,9 @@ extern "C" void spu_lockline_unlock(void);
 extern "C" void spu_coh_notify_write(uint32_t);
 extern "C" void spu_taskset_signal_task(uint32_t, uint32_t);
 
+#ifdef _WIN32
+extern "C" void ps3_host_sleep_us(uint64_t usec);   // sys_timer.c: a high-resolution timer per thread
+#endif
 namespace {
 constexpr uint32_t invalid = 0x80410902, busy = 0x80410901;
 constexpr uint32_t null_pointer = 0x80410911, alignment = 0x80410910, bad_state = 0x80410909;
@@ -150,8 +153,14 @@ void transfer(ppu_context* ctx, bool push) {
         if (spin_us <= 0) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
         if (std::chrono::steady_clock::now() - wait_start < std::chrono::microseconds(spin_us))
             std::this_thread::yield();
-        else
+        else {
+#ifdef _WIN32
+            // libstdc++ and the MSVC library turn a 100 us sleep_for into Sleep(1): a whole system tick per poll.
+            ps3_host_sleep_us(100);
+#else
             std::this_thread::sleep_for(std::chrono::microseconds(100));
+#endif
+        }
     }
 }
 void pop(ppu_context* ctx) { transfer(ctx, false); }
