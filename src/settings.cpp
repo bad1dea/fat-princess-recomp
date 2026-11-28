@@ -153,8 +153,10 @@ void init_items() {
     // PS5: a TV, and a GPU with room to spare: 1080p out, drawn at 1.5x (1620 lines) and scaled down.
     add("VIDEO", "resolution", "OUTPUT RESOLUTION", Kind::Choice, "2160P", {"720P", "1080P", "2160P"});
     add("VIDEO", "render_scale", "RENDER SCALE (VULKAN)", Kind::Choice, "1X", {"0.5X", "0.67X", "0.75X", "1X", "1.5X", "2X", "3X"});
+#elif (defined(__APPLE__) && TARGET_OS_IOS) || defined(__ANDROID__)
+    add("VIDEO", "resolution", "OUTPUT RESOLUTION", Kind::Choice, "720P", {"720P", "1080P", "2160P"});   // phones: 720p
 #else
-    add("VIDEO", "resolution", "OUTPUT RESOLUTION", Kind::Choice, "720P", {"720P", "1080P", "2160P"});
+    add("VIDEO", "resolution", "OUTPUT RESOLUTION", Kind::Choice, "1080P", {"720P", "1080P", "2160P"});  // PC and Mac: 1080p, 4K one step up
     add("VIDEO", "render_scale", "RENDER SCALE (VULKAN)", Kind::Choice, "1X", {"0.5X", "0.67X", "0.75X", "1X", "1.5X", "2X", "3X"});
 #endif
     add("VIDEO", "upscaler", "UPSCALER (UNDER 1X)", Kind::Choice, "FSR 1.0", {"BILINEAR", "FSR 1.0"});
