@@ -878,7 +878,7 @@ index aa296266..114cd45a 100644
       * where it landed, so one call answers both questions: a base above the
       * address means nothing is mapped at it, and that base is the gap's end. */
 diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
-index 2811d2aa..9e6a3750 100644
+index 2811d2aa..cac22c6d 100644
 --- a/runtime/ppu/ppu_loader.cpp
 +++ b/runtime/ppu/ppu_loader.cpp
 @@ -1290,6 +1290,11 @@ static inline int vm_oob(uint32_t a, uint32_t n)
@@ -902,7 +902,17 @@ index 2811d2aa..9e6a3750 100644
                     g_null_sweep_tid = g_active_ctx
                                      ? (unsigned)g_active_ctx->thread_id : 0u; } }
      { static long n = 0;
-@@ -1944,15 +1949,27 @@ extern "C" void ppu_ww_note_atomic(uint32_t ea, uint32_t val, int width, void* r
+@@ -1810,7 +1815,8 @@ static int s_store_watch_env = 1;
+ extern "C" int vm_store_inline_ok = 0;      /* ppu_recomp.h's inline stores; see vm_st_ok there */
+ static struct StoreWatchInit {
+     StoreWatchInit() {
+-        s_store_watch_env = getenv("PPU_WVAL") || getenv("PPU_WWATCH") || getenv("PPU_WW_GUARD");
++        /* SPU_ATOM_EA arms g_barrier_sync_watch from spu_channels.c later on: keep the store gate closed for the run. */
++        s_store_watch_env = getenv("PPU_WVAL") || getenv("PPU_WWATCH") || getenv("PPU_WW_GUARD") || getenv("SPU_ATOM_EA");
+         vm_store_inline_ok = !s_store_watch_env;
+     }
+ } s_store_watch_init;
+@@ -1944,15 +1950,27 @@ extern "C" void ppu_ww_note_atomic(uint32_t ea, uint32_t val, int width, void* r
  /* Stores that need none of the checks below: no store diagnostic armed, an ordinary mapped address
   * (not the null page, not a raw-SPU window), no null-sweep in progress, and no SPU reservation on the
   * line. Same conditions as vm_st_ok in ppu_recomp.h, kept out of line so the lifted code stays small. */
@@ -932,7 +942,7 @@ index 2811d2aa..9e6a3750 100644
      barrier_watch_hit((uint32_t)a, v, 1, __builtin_return_address(0)); if (vm_oob((uint32_t)a,1) || vm_null_store((uint32_t)a, v, 1, __builtin_return_address(0))) return;
  #ifdef _WIN32
      /* PT detector: does this byte-write turn its word into the hunted truncated value? */
-@@ -1970,7 +1987,8 @@ void vm_write8 (uint64_t a, uint8_t  v) {
+@@ -1970,7 +1988,8 @@ void vm_write8 (uint64_t a, uint8_t  v) {
  }
  
  static __attribute__((noinline)) void vm_write16_slow(uint64_t a, uint16_t v) {
@@ -942,7 +952,7 @@ index 2811d2aa..9e6a3750 100644
      barrier_watch_hit((uint32_t)a, v, 2, __builtin_return_address(0)); if (vm_oob((uint32_t)a,2) || vm_null_store((uint32_t)a, v, 2, __builtin_return_address(0))) return;
      v = __builtin_bswap16(v); VM_WRITE_COH(a, &v, 2); }
  /* Hot path: small enough to be a leaf; everything unusual is a tail call into the slow body above. */
-@@ -1980,7 +1998,8 @@ void vm_write16(uint64_t a, uint16_t v) {
+@@ -1980,7 +1999,8 @@ void vm_write16(uint64_t a, uint16_t v) {
  }
  
  static __attribute__((noinline)) void vm_write32_slow(uint64_t a, uint32_t v) {
@@ -952,7 +962,7 @@ index 2811d2aa..9e6a3750 100644
          const uint32_t b = __builtin_bswap32(v);
          if (!((uint32_t)a & 3u)) __atomic_store_n((uint32_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED);
          else memcpy(vm_base + (uint32_t)a, &b, 4);
-@@ -2005,7 +2024,8 @@ void vm_write32(uint64_t a, uint32_t v) {
+@@ -2005,7 +2025,8 @@ void vm_write32(uint64_t a, uint32_t v) {
  }
  
  static __attribute__((noinline)) void vm_write64_slow(uint64_t a, uint64_t v) {
@@ -962,21 +972,6 @@ index 2811d2aa..9e6a3750 100644
          const uint64_t b = __builtin_bswap64(v);
          if (!((uint32_t)a & 7u)) __atomic_store_n((uint64_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED);
          else memcpy(vm_base + (uint32_t)a, &b, 8);
-diff --git a/runtime/spu/spu_channels.c b/runtime/spu/spu_channels.c
-index 4ec47765..bc79ab9f 100644
---- a/runtime/spu/spu_channels.c
-+++ b/runtime/spu/spu_channels.c
-@@ -548,8 +548,8 @@ static int spu_mfc_atomic(spu_context* ctx, uint32_t cmd)
-     { static int s_ae = -1; static uint32_t s_aea;
-       if (s_ae < 0) { const char* e = getenv("SPU_ATOM_EA");
-         s_aea = e ? (uint32_t)strtoul(e, 0, 16) & ~127u : 0; s_ae = s_aea ? 1 : 0;
--        if (s_ae == 1) { extern uint32_t g_barrier_sync_watch;
--            g_barrier_sync_watch = s_aea; } /* arm PUTLLC OK/FAIL verdict log */ }
-+        if (s_ae == 1) { extern uint32_t g_barrier_sync_watch, g_vm_store_gate;
-+            g_barrier_sync_watch = s_aea; g_vm_store_gate = 1; } /* arm PUTLLC OK/FAIL verdict log */ }
-       if (s_ae == 1 && ((uint32_t)ea & ~127u) == s_aea) {
-           static int _n = 0, s_cap = -1;
-           /* SPU_ATOM_EA_MAX=<n>: lines to print (default 48, 0 = unlimited). */
 diff --git a/runtime/syscalls/lv2_register.c b/runtime/syscalls/lv2_register.c
 index 1f6fa1b5..7f9c4efe 100644
 --- a/runtime/syscalls/lv2_register.c
