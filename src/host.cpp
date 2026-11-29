@@ -83,6 +83,7 @@ extern "C" void sceNpTrophySetUnlockHook(void (*hook)(int, const char*, int, con
 extern "C" void rsx_engine_pass_dump_request(const char* dir, unsigned passes);
 extern "C" void rsx_vulkan_backend_set_interp(int factor);
 extern "C" void rsx_vulkan_backend_set_overlay_anchor(int anchor);
+extern "C" void rsx_vulkan_backend_set_overlay_opacity(float opacity);
 extern "C" void rsx_vulkan_backend_set_overlay_area(const float area[6]);
 extern "C" void rsx_vulkan_backend_set_fullscreen(int on);
 extern "C" void rsx_vulkan_backend_interp_flip(uint32_t flips);
@@ -870,7 +871,10 @@ extern "C" int fp_backend_pump_messages(void) {
         std::string panel;
         const bool menu=fp::settings_menu_frame(panel);
         static std::string link_key;   // the card on screen; cleared when it goes so the next code always draws
-        if(!fp::settings_link_active()) link_key.clear();
+        if(!fp::settings_link_active() && !link_key.empty()) {   // the card went: back to the panel opacity setting
+            link_key.clear();
+            if(!g_d3d12) rsx_vulkan_backend_set_overlay_opacity(std::atoi(fp::settings_get("overlay_opacity").c_str())/100.f);
+        }
         if(fp::settings_link_active()) {   // signing in with a code: the card with the QR code, centred, over menu and game
             std::string& last_key=link_key;
             const fp::LinkCardView view=fp::settings_link_view();
@@ -880,6 +884,7 @@ extern "C" int fp_backend_pump_messages(void) {
                 unsigned w=0,h=0,radius=0;
                 auto pixels=fp::link_card_pixels(view,fp::settings_output_ui_scale(),w,h,radius);
                 fp_set_overlay_anchor(2);
+                if(!g_d3d12) rsx_vulkan_backend_set_overlay_opacity(1.f);   // a solid page, not see-through like the stats panel
                 fp_set_overlay(pixels.data(),w,h,nullptr);
             }
             menu_was_open=true;   // when it closes, the branch below clears the overlay
