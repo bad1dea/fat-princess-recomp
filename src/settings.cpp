@@ -1872,6 +1872,7 @@ void settings_online_prepare() {
 }
 std::string settings_notice() { return notice; }
 bool settings_link_active() { return g_link.active; }
+void settings_link_cancel() { if (g_link.active) link_cancel(); }
 void settings_link_seen() { if (g_link.active) g_link.seen_ms = link_now(); }
 LinkCardView settings_link_view() {
     LinkCardView v;

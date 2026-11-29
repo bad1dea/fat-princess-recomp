@@ -39,6 +39,7 @@ bool settings_busy();                    // an account or friends request is run
 bool settings_link_active();
 struct LinkCardView;
 LinkCardView settings_link_view();
+void settings_link_cancel();              // drop a sign-in code now (Back on the Account page)
 void settings_link_seen();                // the Account page is still showing (the card closes a few seconds after it goes)
 bool settings_open_url(const char* id, const std::string& query = std::string());  // open the https address stored in a text item (plus a query) in the browser
 int settings_output_height();     // 720, 1080 or 2160 (PS5), from OUTPUT RESOLUTION

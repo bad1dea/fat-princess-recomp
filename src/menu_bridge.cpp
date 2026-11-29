@@ -184,6 +184,8 @@ void fp_menu_echo(ppu_context* ctx) {
         const bool ok = settings_command(id.c_str());
         std::printf("[fp-menu] account %s (%s)\n", t[3].c_str(), ok ? "started" : "refused");
         g_poll_signed = settings_account().empty() ? 0 : 1;
+    } else if (verb == "link" && t.size() >= 4 && t[3] == "cancel") {   // Back on the Account page
+        settings_link_cancel();
     } else if (verb == "url" && t.size() >= 4) {
         // The typed name (letters, digits - and _ only) goes along as ?name= so the page starts with it filled in; never the password.
         std::string query, typed = settings_get("tmp_name");

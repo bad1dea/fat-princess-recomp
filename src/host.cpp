@@ -873,6 +873,7 @@ extern "C" int fp_backend_pump_messages(void) {
         static std::string link_key;   // the card on screen; cleared when it goes so the next code always draws
         if(!fp::settings_link_active() && !link_key.empty()) {   // the card went: back to the panel opacity setting
             link_key.clear();
+            if(!menu) { fp_set_overlay(nullptr,0,0,nullptr); fp_set_overlay_anchor(0); }   // gone at once, not at the next stats refresh
             if(!g_d3d12) rsx_vulkan_backend_set_overlay_opacity(std::atoi(fp::settings_get("overlay_opacity").c_str())/100.f);
         }
         if(fp::settings_link_active()) {   // signing in with a code: the card with the QR code, centred, over menu and game
