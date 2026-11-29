@@ -3048,8 +3048,8 @@ cmd "addUIAnim $MenuBackgroundObject mas_BackBarRight"
 }
 Script FpOnlineCheck2 {
 cmd "log MenuCmd: FpOnlineCheck2"
+cmd "echo fp poll account"
 cmd "if sym FpNeedLogin == 1 runNow sym set FpAcctReturn gate"
-cmd "if sym FpNeedLogin == 1 echo fp poll account"
 cmd "if sym FpNeedLogin == 1 pcmd 0.15 menuCmd FpOpenAccount"
 cmd "if sym FpNeedLogin != 1 runNow sym set NetRunCmd UIMainNetCheck"
 cmd "if sym FpNeedLogin != 1 runNow sym set NetRunCmdFail UIMainNetCheckFail"
@@ -3141,9 +3141,9 @@ cmd "if sym FpAcctOpen == 1 if sym FpAcctReturn != gate if sym FpAcctIn == 1 if 
 cmd "if sym FpAcctOpen == 1 if sym FpAcctReturn != gate if sym FpAcctIn != 1 if sym FpAcctCur != MenuFpAccountMaster pcmd 0.2 menuCmd FpAcctToOut"
 cmd "if sym FpAcctGo == 1 if sym FpAcctReturn == gate menuCmd FpGateContinue"
 }
-Scri)FPM"
-R"FPM(pt FpGateContinue {
-cmd "log MenuCmd: FpGateContinue"
+Script FpGateContinue {
+cmd )FPM"
+R"FPM("log MenuCmd: FpGateContinue"
 cmd "sym set FpAcctGo 0"
 cmd "sym set FpAcctOpen 0"
 cmd "sym set MenuToHide $FpAcctCur"
