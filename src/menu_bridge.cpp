@@ -20,6 +20,7 @@
 #include <vector>
 #include "ppu_recomp.h"
 #include "settings.h"
+#include "osk_panel.h"
 #include "trophy_book.h"
 using namespace fp;
 extern "C" void fp_game_stats_collect(void);
@@ -132,7 +133,7 @@ void queue_account() {
     settings_link_seen();   // the page is up: keep a sign-in code on screen
     const bool busy = settings_busy() && !settings_link_active();
     std::string note = busy ? "WORKING..." : settings_notice();
-    if (settings_link_active()) note = "SCAN THE CODE OR OPEN THE PAGE";
+    if (settings_link_active()) note = "CODE " + settings_link_view().code + " - SCAN THE QR CODE";   // in the game's own text too
     for (char& c : note) c = (char)std::toupper((unsigned char)c);
     if (!busy && note.rfind("SIGNED IN", 0) == 0) note.clear();   // the page itself says it
     if (note.empty()) note = who.empty() ? "SCAN A CODE WITH YOUR PHONE" : "YOU CAN PLAY ONLINE";

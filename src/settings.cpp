@@ -831,7 +831,8 @@ void export_environment() {
     // The audio SPU job calls DSP stubs it loads into local store at run time (LS 0x38B90, 0x38ED8). Without the
     // interpreter the job ends there, never sets event flag 0x00F9D500 and all game audio stops after a few minutes.
     // Every pipeline's shaders, once, so an F10 pass dump can name what each draw ran.
-    if (!std::getenv("RSX_ENGINE_SHADER_DUMP")) { mkdir("shader-dump", 0755); set("RSX_ENGINE_SHADER_DUMP", "shader-dump"); }
+    // Opt in with FP_SHADER_DUMP=1: writing every new pipeline's files stalls each compile, worst on a network drive.
+    if (!std::getenv("RSX_ENGINE_SHADER_DUMP") && std::getenv("FP_SHADER_DUMP") && std::string(std::getenv("FP_SHADER_DUMP")) == "1") { mkdir("shader-dump", 0755); set("RSX_ENGINE_SHADER_DUMP", "shader-dump"); }
     set("SPU_INTERP_UNLIFTED", "1");
     // The audio library's SPURS task (it loads the DSP module at LS 0x38B80) and its PPU thread; cellAudio raises their priority.
     set("SPU_BOOST_IMAGES", "532678573");

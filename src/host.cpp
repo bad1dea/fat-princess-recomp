@@ -733,7 +733,7 @@ extern "C" void fp_backend_present(void) {
     const auto player_control=fp::player_control_state();
     const bool ai_control = player_control.ai;
     static bool ai_badge_was_active = false;
-    if (!ai_control && ai_badge_was_active && !fp::settings_stats_visible() &&
+    if (!ai_control && ai_badge_was_active && !fp::settings_stats_visible() && !fp::settings_link_active() &&
         !fp::settings_menu_open() && !fp::settings_osk_active() && !fp::trophy_ui_active())
         fp_set_overlay(nullptr,0,0,nullptr);
     ai_badge_was_active = ai_control;
@@ -809,8 +809,8 @@ extern "C" void fp_backend_present(void) {
             } else text += fp::stats_overlay_text({window_ms/1000.,window_frames,flip-window_flip0,window_ms/window_frames,p95,maximum,
                 draws,double(window_submits)/window_frames,g_pace_hz.load()});
         }
-        if(fp::settings_menu_open() || fp::settings_osk_active() || fp::trophy_ui_active()) {
-            // the settings menu, the on-screen keyboard and the trophy screens own the overlay while they are up (clearing it here every
+        if(fp::settings_menu_open() || fp::settings_osk_active() || fp::trophy_ui_active() || fp::settings_link_active()) {
+            // the settings menu, the on-screen keyboard, the sign-in code card and the trophy screens own the overlay while they are up (clearing it here every
             // half second made the keyboard vanish until the next button press redrew it)
         } else if(!text.empty()) {
             text=fp::settings_prompt_text(std::move(text));
@@ -869,8 +869,10 @@ extern "C" int fp_backend_pump_messages(void) {
         static bool menu_was_open=false;
         std::string panel;
         const bool menu=fp::settings_menu_frame(panel);
+        static std::string link_key;   // the card on screen; cleared when it goes so the next code always draws
+        if(!fp::settings_link_active()) link_key.clear();
         if(fp::settings_link_active()) {   // signing in with a code: the card with the QR code, centred, over menu and game
-            static std::string last_key;
+            std::string& last_key=link_key;
             const fp::LinkCardView view=fp::settings_link_view();
             const std::string key=view.code+"|"+std::to_string(view.seconds_left/60)+"|"+view.status+"|"+std::to_string(fp::settings_output_ui_scale());
             if(key!=last_key) {
