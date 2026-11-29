@@ -135,7 +135,7 @@ void queue_account() {
     if (settings_link_active()) note = "SCAN THE CODE OR OPEN THE PAGE";
     for (char& c : note) c = (char)std::toupper((unsigned char)c);
     if (!busy && note.rfind("SIGNED IN", 0) == 0) note.clear();   // the page itself says it
-    if (note.empty()) note = who.empty() ? "ENTER NAME AND PASSWORD" : "YOU CAN PLAY ONLINE";
+    if (note.empty()) note = who.empty() ? "SCAN A CODE WITH YOUR PHONE" : "YOU CAN PLAY ONLINE";
     if (note.size() > 34) note.resize(34);
     queue_text("FpV_acct_note", note);
     const int now = who.empty() ? 0 : 1;
