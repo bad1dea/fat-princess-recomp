@@ -650,7 +650,7 @@ void link_tick() {
     const long long now = link_now();
     if (now >= g_link.expires_ms) { link_cancel(); notice = error_text(22); return; }
     if (is_open) g_link.seen_ms = now;
-    if (now - g_link.seen_ms > 4000) { link_cancel(); return; }   // the Account page went away: stop showing the code
+    if (now - g_link.seen_ms > 4000) { link_cancel(); if (notice.rfind("CODE ", 0) == 0) notice.clear(); return; }   // the Account page went away: stop showing the code
     if (network_busy() || now < g_link.next_poll_ms) return;
     g_link.next_poll_ms = now + (long long)g_link.code.interval_s * 1000;
     const std::string secret = g_link.code.secret;
@@ -1872,7 +1872,7 @@ void settings_online_prepare() {
 }
 std::string settings_notice() { return notice; }
 bool settings_link_active() { return g_link.active; }
-void settings_link_cancel() { if (g_link.active) link_cancel(); }
+void settings_link_cancel() { if (g_link.active) link_cancel(); if (notice.rfind("CODE ", 0) == 0) { notice.clear(); dirty = true; } }   // the old code text goes too
 void settings_link_seen() { if (g_link.active) g_link.seen_ms = link_now(); }
 LinkCardView settings_link_view() {
     LinkCardView v;
