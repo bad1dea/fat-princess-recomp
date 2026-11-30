@@ -1,0 +1,39 @@
+--- a/libs/network/np_psnr.c	2026-11-29 21:09:00.063450198 -0500
++++ b/libs/network/np_psnr.c	2026-11-29 21:09:00.064127524 -0500
+@@ -114,11 +114,17 @@
+ 
+ /* Drops the server connection and allows a new attempt at the next ContextStart, with the current
+  * PSNR_SERVER / PS3_NET_P2P_PORT (settings menu, server changed or online switched). */
++/* The server turned the sign-in down (no account, wrong token): the network is fine, so NP keeps reporting
++ * ONLINE. Reporting OFFLINE after a sign-out made the title shut its online side down, and a later sign-in
++ * could not host until the game was restarted. */
++static int s_auth_refused;
++
+ void np_psnr_reset(void)
+ {
+     LOCK();
+     if (s_client) { psnr_close(s_client); s_client = NULL; }
+     s_tried = 0;
++    s_auth_refused = 0;
+     if (s_id_state == 2) s_id_state = 0;   /* resolved while offline: look again */
+     UNLOCK();
+ }
+@@ -132,7 +138,7 @@
+  * with no network, so it keeps its trophy context instead of tearing NP down after a failed start. */
+ int np_psnr_unreachable(void)
+ {
+-    return np_psnr_enabled() && s_tried && !s_client;
++    return np_psnr_enabled() && s_tried && !s_client && !s_auth_refused;
+ }
+ 
+ int np_psnr_connect(const char* comm_id)
+@@ -160,6 +166,9 @@
+     s_client = psnr_connect(host, port, comm_id, np_psnr_online_id(),
+                             np_psnr_p2p_port(), &user_id, ip);
+     s_user_id = user_id;
++    if (!s_client && (psnr_connect_error() == PSNR_E_BAD_LOGIN || psnr_connect_error() == PSNR_E_AUTH_REQUIRED ||
++                      psnr_connect_error() == PSNR_E_NAME_RESERVED))
++        s_auth_refused = 1;
+     UNLOCK();
+     if (s_client)
+         printf("[psnr] connected to %s:%u as \"%s\" (%s), user %u, seen from %u.%u.%u.%u, p2p port %u\n",

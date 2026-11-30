@@ -78,6 +78,8 @@ runs:
         # PS5 platform code (fenced __PROSPERO__), a one-word gate on the guest store fast path, a high-resolution Windows sleep,
         # wide lines past the driver's lineWidthRange, controller-count START prompts and the psnr device link (sign in with a code).
         git apply --whitespace=nowarn ../../patches/ps3recomp-ps5-perf.diff
+        # NP stays ONLINE when the server turns a sign-in down (signed out), so signing in again can host without a restart.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-np-auth-online.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
