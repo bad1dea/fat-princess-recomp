@@ -4,14 +4,62 @@ A native port of Fat Princess (PS3, PSN release) for Windows, Linux and macOS, w
 translated ahead of time into C++ and compiled into a normal program, so there is no emulator running. Graphics go
 through Vulkan (Metal on Apple devices, through MoltenVK).
 
-It is not affiliated with or endorsed by Sony or the game's developers. The project contains no game code, data,
-art, keys or firmware that you did not supply yourself.
+It is not affiliated with or endorsed by Sony or the game's developers. The project contains no game
+files, art or firmware. `tools/lift_patches.py` quotes a few lines of translated code to find the places it changes, and
+the tools use the publicly known PS3 package keys.
 
-## Getting a build
+## Getting it running
 
-There is no ready-made download. You build it from your own copy of the game: one script translates the game's
-executable into C++ on your computer, then you compile it. The translated code comes from the game, so it is not in this
-repository; keep it, and the program you build from it, to yourself.
+There is no ready-made program to download, because a built one contains code translated from the game. The setup builds
+it on your computer from your own copy. Keep the result to yourself.
+
+1. Download "Source code (zip)" from the [releases page](https://github.com/bad1dea/fat-princess-recomp/releases) and
+   unpack it somewhere with a short path, for example `C:\fatprincess`. You need about 8 GB free, plus several more for
+   Visual Studio on Windows.
+2. Make a folder called `import` in it and put your game's `.pkg` and `.rap` files there (see "What you need").
+3. Windows: double-click `setup.bat`. Linux: run `bash setup.sh` in a terminal.
+
+The setup asks before it installs the compilers it needs, then translates, compiles and starts the game. Compiling takes
+a few minutes on a fast PC and half an hour or more on a slow one. If something is missing it says what; fix it and run
+it again, finished steps are skipped.
+
+The game ends up in the `play` folder. Start `fp_native` there from then on. For a Steam Deck, run the setup on another
+Linux PC and copy the `play` folder over (not tried yet).
+
+## What works
+
+- Linux and Windows: the game plays offline and online, with up to four local players.
+- macOS: builds, not tested yet, and the setup does not cover it.
+- iPhone: runs on an iPhone 14 Pro at 30 frames per second in most scenes.
+- Online play goes through our own server and needs a free account (see below).
+
+## What you need
+
+- Your own copy of the Fat Princess package for the US PSN release (title NPUA80139): the game `.pkg` and its
+  licence `.rap`. If you own the optional expansion, its `.pkg` and `.rap` go in too. Other regions do not work.
+- The package must be the complete version 2.0 (382,607,984 bytes). The older 1.x package (344,853,792 bytes) has a
+  different executable and is refused.
+- Keep the original name of each `.rap`; the program finds the licence by it. The content ids are
+  `NPUA80139_00-FATPRINCESS00001` (game) and `NPUA80139_00-FATPRINCESSEXP01` (expansion).
+- A graphics card with Vulkan support.
+
+## Playing
+
+- F1 opens the settings menu, F3 shows the frame rate.
+- Arrow keys move, Enter is Start, Tab is Select, Z, X, A and S are the face buttons. Controllers work without setup.
+- Settings are saved in `settings.ini` next to the program.
+
+## Online play
+
+A program you built yourself has no server address in it, so it plays offline unless you enter one in the settings.
+
+With a server set, choose Play With Others. If you are not signed in, Register opens the sign-up page in your browser:
+pick a name and a password, enter your email address and click the link in the message we send. Then come back to the game and sign
+in. One account per email address. Cheats and the debug tools are switched off while online play is on.
+
+## Building by hand
+
+What the setup does, step by step.
 
 1. Install Python 3.9 or later and git, then:
 
@@ -40,48 +88,8 @@ repository; keep it, and the program you build from it, to yourself.
    `powershell -ExecutionPolicy Bypass -File tools\windows\build_vs.ps1`. The result is in
    `dist\fat-princess-windows-vs`.
 
-4. Copy the program into a folder of its own and continue with "Setting it up".
-
-## What works
-
-- Linux and Windows: the game plays offline and online, with up to four local players.
-- macOS: builds, not tested yet.
-- iPhone: runs on an iPhone 14 Pro at 30 frames per second in most scenes.
-- Online play goes through our own server and needs a free account (see below).
-
-## What you need
-
-- Your own copy of the Fat Princess package for the US PSN release (title NPUA80139): the game `.pkg` and its
-  licence `.rap`. If you own the optional expansion, its `.pkg` and `.rap` go in too. Other regions do not work.
-- The package must be the complete version 2.0 (382,607,984 bytes). The older 1.x package (344,853,792 bytes) has a
-  different executable and is refused.
-- Keep the original name of each `.rap`; the program finds the licence by it. The content ids are
-  `NPUA80139_00-FATPRINCESS00001` (game) and `NPUA80139_00-FATPRINCESSEXP01` (expansion).
-- A graphics card with Vulkan support.
-
-## Setting it up
-
-1. Put the program in an empty folder.
-2. Make a folder called `import` next to the program and put the `.pkg` and `.rap` files in it.
-3. Start the program. The first start unpacks the game (a few seconds for about 400 MB of files), then
-   the game opens. Later starts go straight in.
-
-If something is missing or does not match, the program says what, in a message box. Nothing is downloaded and your
-files are only read. Once it has started, the `import` folder is no longer needed.
-
-## Playing
-
-- F1 opens the settings menu, F3 shows the frame rate.
-- Arrow keys move, Enter is Start, Tab is Select, Z, X, A and S are the face buttons. Controllers work without setup.
-- Settings are saved in `settings.ini` next to the program.
-
-## Online play
-
-A program you built yourself has no server address in it, so it plays offline unless you enter one in the settings.
-
-With a server set, choose Play With Others. If you are not signed in, Register opens the sign-up page in your browser: pick a name and a
-password, enter your email address and click the link in the message we send. Then come back to the game and sign
-in. One account per email address. Cheats and the debug tools are switched off while online play is on.
+4. Copy the program into a folder of its own and put the `.pkg` and `.rap` files in a folder called `import`
+   next to it. The first start unpacks the game.
 
 ## If something goes wrong
 

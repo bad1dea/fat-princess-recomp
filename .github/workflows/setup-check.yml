@@ -1,0 +1,24 @@
+name: Setup check
+
+# The setup scripts up to the point where they need the player's own game files.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["setup.*", "tools/setup.py", "tools/build_lift.py", "tools/windows/setup.ps1", "patches/**", ".github/workflows/setup-check.yml", ".github/actions/prepare/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./setup.sh -y --check
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - shell: cmd
+        run: setup.bat -Yes -Check

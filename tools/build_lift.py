@@ -16,6 +16,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.request
@@ -25,7 +26,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FRAMEWORK = ROOT / 'third_party/ps3recomp'
 TOOLS = FRAMEWORK / 'tools'
 PRIV = ROOT / 'private'
-LIFT = PRIV / 'lift'
+DONE = PRIV / 'lift'           # what the build reads; only there once every step has finished
+LIFT = PRIV / 'lift.partial'
 
 PS3RECOMP_URL = 'https://github.com/sp00nznet/ps3recomp.git'
 PS3RECOMP_COMMIT = '39a36296511c445707adabcd312f0b740cfbd694'
@@ -49,11 +51,20 @@ OVERLAYS = [
 PHYSX = 'spu_d6aef497b4199b83bccc79ed01d5ad05c273545c4c60a8536589364f5f60038a'
 
 
+def remove(path):
+    def writable(func, p, _):   # git marks its object files read-only, which Windows refuses to delete
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    if path.exists():
+        shutil.rmtree(path, onerror=writable)
+
+
 def run(name, *cmd):
     log = PRIV / 'log' / (name + '.log')
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open('w') as f:
-        code = subprocess.run([str(c) for c in cmd], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT).returncode
+        code = subprocess.run([str(c) for c in cmd], cwd=ROOT, stdout=f, stderr=subprocess.STDOUT,
+                              env=dict(os.environ, PYTHONUTF8='1')).returncode
     if code:
         sys.exit(f'{name} failed; end of {log}:\n' + '\n'.join(log.read_text(errors="replace").splitlines()[-15:]))
     print('  ' + name, flush=True)
@@ -69,8 +80,7 @@ def framework():
         return
     FRAMEWORK.parent.mkdir(exist_ok=True)
     tmp = FRAMEWORK.with_name('ps3recomp.partial')
-    if tmp.exists():
-        sys.exit(f'{tmp} is left over from an interrupted run: delete it and start again.')
+    remove(tmp)   # left over from an interrupted run
     git = ['git', '-C', str(tmp), '-c', 'core.autocrlf=false']
     subprocess.run(['git', '-c', 'core.autocrlf=false', 'clone', '-q', PS3RECOMP_URL, str(tmp)], check=True)
     subprocess.run(git + ['checkout', '-q', PS3RECOMP_COMMIT], check=True)
@@ -104,7 +114,7 @@ def executable(pkg, rap):
     if rap.stat().st_size != 16:
         sys.exit(f'{rap.name}: a .rap file is exactly 16 bytes.')
     work = PRIV / 'work'
-    shutil.rmtree(work, ignore_errors=True)
+    remove(work)
     (work / 'raps').mkdir(parents=True)
     shutil.copyfile(rap, work / 'raps' / f'UP9000-{CONTENT_ID}.rap')
     py('unpack', TOOLS / 'pkg_extract.py', pkg, work / 'pkg')
@@ -123,6 +133,7 @@ def translate(work, elf, jobs):
     an = work / 'analysis'
     py('analyse', TOOLS / 'ppu_loader.py', elf, '-o', an)
     py('spu-images', TOOLS / 'extract_spu_images.py', elf, '-o', work / 'spu')
+    remove(LIFT)
     LIFT.mkdir(parents=True)
 
     def ppu():
@@ -159,34 +170,40 @@ def translate(work, elf, jobs):
     py('memory-access', ROOT / 'tools/lift_vm_cache.py', game)
     py('menu-bridge', ROOT / 'tools/apply_menu_bridge.py', LIFT)
     py('c-linkage', ROOT / 'tools/lift_c_linkage.py', game)
-    py('importer-keys', ROOT / 'tools/make_keys_inc.py')
+    py('importer-keys', ROOT / 'tools/make_keys_inc.py', LIFT / 'fp_keys.inc')
+    LIFT.rename(DONE)
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--pkg', type=Path, required=True)
-    p.add_argument('--rap', type=Path, required=True)
+    p.add_argument('--pkg', type=Path)
+    p.add_argument('--rap', type=Path)
+    p.add_argument('--fetch-only', action='store_true', help='only fetch the tools; needs no game files')
     p.add_argument('--jobs', type=int, default=min(8, os.cpu_count() or 1))
     a = p.parse_args()
+    if not a.fetch_only and not (a.pkg and a.rap):
+        p.error('--pkg and --rap are needed')
     for f in (a.pkg, a.rap):
-        if not f.is_file():
+        if f and not f.is_file():
             p.error(f'{f} not found')
     try:
         import capstone, Crypto.Cipher.AES  # noqa: F401
     except ImportError as e:
         sys.exit(f'{e}. Run: {sys.executable} -m pip install capstone pycryptodome')
-    if LIFT.exists():
-        sys.exit(f'{LIFT} already exists. Move or delete it to translate again.')
+    if DONE.exists() and not a.fetch_only:
+        sys.exit(f'{DONE} already exists. Move or delete it to translate again.')
     PRIV.mkdir(exist_ok=True)
     print('Getting the tools')
     framework()
     vault()
+    if a.fetch_only:
+        return
     print('Reading your copy')
     work, elf = executable(a.pkg.resolve(), a.rap.resolve())
     print('Translating (about a minute)')
     translate(work, elf, a.jobs)
     shutil.rmtree(work)
-    print(f'Done: {LIFT}\nNext: the build commands for your system in README.md')
+    print(f'Done: {DONE}\nNext: the build commands for your system in README.md')
 
 
 if __name__ == '__main__':
