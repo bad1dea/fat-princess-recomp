@@ -102,7 +102,8 @@ extern "C" void fp_desktop_prepare(int* argc, char*** argv) {
     put("FP_GAME_DIR", game + "/USRDIR");
     put("FP_CONFIG", d + "/settings.ini");
     put("PS3_NO_GUEST_PTR_TRAP", "1");   // reserves the low 4 GB of address space: not on the console
-    // Extra settings for tests: env.txt in the game folder, one KEY=VALUE per line (these win).
+#ifdef FP_DEBUG_MENU
+    // Extra settings for tests (dev builds only): env.txt in the game folder, one KEY=VALUE per line (these win).
     if (FILE* f = std::fopen((d + "/env.txt").c_str(), "r")) {
         char line[512];
         while (std::fgets(line, sizeof line, f)) {
@@ -115,6 +116,7 @@ extern "C" void fp_desktop_prepare(int* argc, char*** argv) {
         }
         std::fclose(f);
     }
+#endif
     // The constructors that load settings and build addons/patch.qrk (Fat Options, script patches) ran before this,
     // with no game folder known. Run them again now, as the iOS launcher does.
     fp_settings_startup();

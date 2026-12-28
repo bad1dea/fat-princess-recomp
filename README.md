@@ -9,9 +9,38 @@ art, keys or firmware that you did not supply yourself.
 
 ## Getting a build
 
-There is no public download at the moment, and this repository does not build a playable game by itself. The build
-also needs the C++ code translated from the game's executable, which is not included here because it comes from the
-game. The files attached to the Actions runs are encrypted and deleted after three days, so they are of no use as downloads.
+There is no ready-made download. You build it from your own copy of the game: one script translates the game's
+executable into C++ on your computer, then you compile it. The translated code comes from the game, so it is not in this
+repository; keep it, and the program you build from it, to yourself.
+
+1. Install Python 3.9 or later and git, then:
+
+   ```
+   git clone https://github.com/bad1dea/fat-princess-recomp.git
+   cd fat-princess-recomp
+   python3 -m pip install capstone pycryptodome
+   ```
+
+2. Translate your copy (about a minute). The package must be version 2.0, see "What you need":
+
+   ```
+   python3 tools/build_lift.py --pkg GAME.pkg --rap UP9000-NPUA80139_00-FATPRINCESS00001.rap
+   ```
+
+3. Compile. On Linux (this is the list for Ubuntu 24.04; other systems have the same packages under similar names):
+
+   ```
+   sudo apt install cmake ninja-build clang llvm libsdl2-dev libvulkan-dev zlib1g-dev glslang-dev glslang-tools spirv-tools
+   cmake -S . -B build/native -G Ninja -DCMAKE_BUILD_TYPE=Release -DFP_BUILD_GAME=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DFP_DEBUG_MENU=OFF
+   cmake --build build/native --target MyGameRecomp
+   ```
+
+   The program is `fp_native`; `find build -name fp_native` shows where. On Windows use `python` instead of `python3`
+   above, install Visual Studio 2022 with "Desktop development with C++", and run
+   `powershell -ExecutionPolicy Bypass -File tools\windows\build_vs.ps1`. The result is in
+   `dist\fat-princess-windows-vs`.
+
+4. Copy the program into a folder of its own and continue with "Setting it up".
 
 ## What works
 
@@ -24,15 +53,15 @@ game. The files attached to the Actions runs are encrypted and deleted after thr
 
 - Your own copy of the Fat Princess package for the US PSN release (title NPUA80139): the game `.pkg` and its
   licence `.rap`. If you own the optional expansion, its `.pkg` and `.rap` go in too. Other regions do not work.
+- The package must be the complete version 2.0 (382,607,984 bytes). The older 1.x package (344,853,792 bytes) has a
+  different executable and is refused.
 - Keep the original name of each `.rap`; the program finds the licence by it. The content ids are
   `NPUA80139_00-FATPRINCESS00001` (game) and `NPUA80139_00-FATPRINCESSEXP01` (expansion).
 - A graphics card with Vulkan support.
 
 ## Setting it up
 
-These steps are for people who already have a build.
-
-1. Unpack the zip for your system.
+1. Put the program in an empty folder.
 2. Make a folder called `import` next to the program and put the `.pkg` and `.rap` files in it.
 3. Start the program. The first start unpacks the game (a few seconds for about 400 MB of files), then
    the game opens. Later starts go straight in.
@@ -48,7 +77,9 @@ files are only read. Once it has started, the `import` folder is no longer neede
 
 ## Online play
 
-Choose Play With Others. If you are not signed in, Register opens the sign-up page in your browser: pick a name and a
+A program you built yourself has no server address in it, so it plays offline unless you enter one in the settings.
+
+With a server set, choose Play With Others. If you are not signed in, Register opens the sign-up page in your browser: pick a name and a
 password, enter your email address and click the link in the message we send. Then come back to the game and sign
 in. One account per email address. Cheats and the debug tools are switched off while online play is on.
 

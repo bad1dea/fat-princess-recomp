@@ -51,12 +51,18 @@ if(FP_BUILD_GAME)
   endif()
   set(PS3RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ps3recomp" CACHE PATH "Pinned ps3recomp checkout")
   set(RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/private/lift/game" CACHE PATH "Private game lift")
+  # The lifted SPU images and overlays default to the private lift when it is there. Without them the SPU jobs (the audio
+  # mixer among them) fall back to the interpreter and the game writes silent audio blocks (PS5 release, 2026-11-30).
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/private/lift/spu")
+    set(SPU_DIR "${CMAKE_CURRENT_SOURCE_DIR}/private/lift/spu" CACHE PATH "Directory holding the lifted SPU images")
+  endif()
   if(IOS)
     find_package(SampleRate CONFIG REQUIRED)
   endif()
   # Counters, timers and the diagnostic log lines of the framework are built only into dev builds (the same switch as the DEBUG tab).
   # Set before the framework is added so every library of it sees it.
-  if(NOT DEFINED FP_DEBUG_MENU OR FP_DEBUG_MENU)
+  # FP_DIAGNOSTICS_RELEASE=ON keeps them in a build without the DEBUG tab (for measuring a release build).
+  if(NOT DEFINED FP_DEBUG_MENU OR FP_DEBUG_MENU OR FP_DIAGNOSTICS_RELEASE)
     add_compile_definitions(FP_DIAGNOSTICS=1)
   endif()
   # Integrate the pinned upstream scaffold with the project-local boot and HLE adapters.
@@ -114,9 +120,19 @@ if(FP_BUILD_GAME)
     INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
     COMPILE_DEFINITIONS "SPU_USE_DISPATCH_MT;SPU_LS_LEAN;SPU_FORCE_RZ"
     COMPILE_OPTIONS "$<IF:$<BOOL:${MSVC}>,/fp:strict,-frounding-math>")
-  set(FP_OVERLAY_DIR "" CACHE PATH "Private lifts of modules at observed local-store addresses")
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/private/lift/overlays")
+    set(FP_OVERLAY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/private/lift/overlays" CACHE PATH "Private lifts of modules at observed local-store addresses")
+  else()
+    set(FP_OVERLAY_DIR "" CACHE PATH "Private lifts of modules at observed local-store addresses")
+  endif()
+  if(NOT FP_OVERLAY_DIR)   # without them the SPU overlays run in the interpreter (silent audio blocks on the PS5)
+    message(FATAL_ERROR "FP_OVERLAY_DIR is empty: copy private/lift (with overlays/) or pass -DFP_OVERLAY_DIR")
+  endif()
   if(FP_OVERLAY_DIR)
     file(GLOB_RECURSE FP_OVERLAY_SOURCES CONFIGURE_DEPENDS "${FP_OVERLAY_DIR}/*.c")
+    if(NOT FP_OVERLAY_SOURCES)
+      message(FATAL_ERROR "No lifted SPU overlays found under ${FP_OVERLAY_DIR}")
+    endif()
     target_sources(MyGameRecomp PRIVATE ${FP_OVERLAY_SOURCES})
     set_source_files_properties(${FP_OVERLAY_SOURCES} TARGET_DIRECTORY MyGameRecomp PROPERTIES
       INCLUDE_DIRECTORIES "${PS3RECOMP_DIR}/runtime/spu"
@@ -197,6 +213,7 @@ if(FP_BUILD_GAME)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/settings.cpp" TARGET_DIRECTORY MyGameRecomp APPEND PROPERTY COMPILE_DEFINITIONS FP_DEBUG_MENU=1)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/ios_launch.cpp" TARGET_DIRECTORY MyGameRecomp APPEND PROPERTY COMPILE_DEFINITIONS FP_DEBUG_MENU=1)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/ios_touch.mm" TARGET_DIRECTORY MyGameRecomp APPEND PROPERTY COMPILE_DEFINITIONS FP_DEBUG_MENU=1)
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/ps5_launch.cpp" TARGET_DIRECTORY MyGameRecomp APPEND PROPERTY COMPILE_DEFINITIONS FP_DEBUG_MENU=1)
       endif()
       if(FP_DEFAULT_SERVER)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/settings.cpp" TARGET_DIRECTORY MyGameRecomp APPEND PROPERTY

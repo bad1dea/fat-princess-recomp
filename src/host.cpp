@@ -513,7 +513,7 @@ extern "C" void fp_backend_present(void) {
         // relative to it. Hold it to a fixed lead after that tick (the recent worst case of tick -> flip queued, plus a
         // margin) instead of a whole period later: same interval stability, one frame less input-to-display latency.
         // FP_PRESENT_LEAD_MS sets the lead. Off by default: the guest cannot start its next frame while its flip is held
-        // here, so a lead near a period made it miss every other tick (a 60 cap ran at 45 fps, 22 ms frames, on testhost;
+        // here, so a lead near a period made it miss every other tick (a 60 cap ran at 45 fps, 22 ms frames;
         // without the lead 59 fps, p95 18 ms).
         static const char* lead_env=std::getenv("FP_PRESENT_LEAD_MS");
         if(!lead_env) goto paced;

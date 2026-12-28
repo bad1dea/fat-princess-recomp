@@ -65,19 +65,19 @@ function Run($exe, $argList) {
 
 Say '== Checking the repo'
 if (-not (Test-Path (Join-Path $root 'third_party\ps3recomp\CMakeLists.txt'))) {
-    Fail 'third_party\ps3recomp is empty. The framework is a nested repo: run  git submodule update --init  or copy the folder from the Linux machine.'
+    Fail 'third_party\ps3recomp is empty. Run  python tools\build_lift.py  first: it fetches the framework and translates your copy of the game (see README.md).'
 }
 foreach ($d in @('private\lift\game', 'private\lift\spu', 'private\lift\overlays')) {
     $p = Join-Path $root $d
     $n = 0
     if (Test-Path $p) { $n = @(Get-ChildItem -Path $p -Recurse -Include *.cpp, *.c -ErrorAction SilentlyContinue).Count }
     if ($n -eq 0) {
-        Fail ("$d is missing or empty. The lifted game code is not in git. Copy the whole private\lift folder from testhost (/mnt/projects/fat-princess-recomp/private/lift) to $root\private\lift and run this again.")
+        Fail ("$d is missing or empty. The translated game code is not in git. Run  python tools\build_lift.py  with your own copy of the game (see README.md).")
     }
     Say ("  $d : $n source files")
 }
 if (-not (Select-String -Path (Join-Path $root 'private\lift\game\ppu_recomp.h') -Pattern 'extern "C" unsigned char g_fp_patch' -Quiet)) {
-    Fail 'private\lift\game\ppu_recomp.h is the unpatched header (g_fp_patch without extern "C"). Copy private\lift again from testhost, or run python tools\lift_patches.py.'
+    Fail 'private\lift\game\ppu_recomp.h is the unpatched header (g_fp_patch without extern "C"). Delete private\lift and run  python tools\build_lift.py  again.'
 }
 
 Say '== Checking Visual Studio'
