@@ -6,6 +6,7 @@ failure you can fix the cause and run it again.
 
   --check      only check the tools and fetch the framework; needs no game files
   --no-start   build, but do not start the game
+  --online     fill in the online settings without asking; --no-online leaves them alone
 """
 import argparse
 import hashlib
@@ -26,6 +27,7 @@ EXE = 'fp_native.exe' if WINDOWS else 'fp_native'
 GAME = 'NPUA80139_00-FATPRINCESS00001'
 EXPANSION = 'NPUA80139_00-FATPRINCESSEXP01'
 FULL_SIZE = 382607984
+ONLINE = {'online': 'ON', 'server': 'play.srsly.cool:36100', 'join_url': 'https://join.srsly.cool/join'}
 
 
 def step(text):
@@ -131,10 +133,41 @@ def install(program, files):
                 shutil.copy2(f, PLAY / 'import' / f.name)
 
 
+def read_settings():
+    path = PLAY / 'settings.ini'
+    return path.read_text(encoding='utf-8', errors='surrogateescape').splitlines() if path.is_file() else []
+
+
+def want_online(choice):
+    """Whether to fill in the online settings. A server that is already set is never replaced."""
+    if any(line.startswith('server=') and line[7:].strip() for line in read_settings()):
+        print('  Online play: a server is already set in settings.ini, left as it is.')
+        return False
+    if choice is not None:
+        return choice
+    if not sys.stdin.isatty():
+        return False
+    print(f'\nOnline play uses the server {ONLINE["server"]} and needs a free account, which you make in the game.')
+    try:
+        return input('Set up online play? [y/N] ').strip().lower() in ('y', 'yes')
+    except EOFError:
+        return False
+
+
+def write_online():
+    lines = [line for line in read_settings() if line.split('=', 1)[0] not in ONLINE]
+    lines += [f'{key}={value}' for key, value in ONLINE.items()]
+    new = PLAY / 'settings.ini.new'
+    new.write_text('\n'.join(lines) + '\n', encoding='utf-8', errors='surrogateescape')
+    new.replace(PLAY / 'settings.ini')
+    print('  Online play is set up: choose Play With Others in the game to register or sign in.')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--check', action='store_true')
     p.add_argument('--no-start', action='store_true')
+    p.add_argument('--online', action=argparse.BooleanOptionalAction)
     a = p.parse_args()
     if sys.version_info < (3, 9):
         stop('Python 3.9 or later is needed.')
@@ -145,6 +178,7 @@ def main():
         return
     step('Looking for your copy of the game')
     files = find_files()
+    online = want_online(a.online)   # asked now, so the long part runs unattended
     if shutil.disk_usage(ROOT).free < 8 << 30:
         stop('Not enough disk space: about 8 GB is needed while building.')
     step('Translating the game (about a minute)')
@@ -156,6 +190,8 @@ def main():
     program = compile_game()
     step('Installing')
     install(program, files)
+    if online:
+        write_online()
     print(f'  {PLAY / EXE}\n\nDone. To play again later, start {PLAY / EXE}')
     if not a.no_start:
         step('Starting the game (the first start unpacks it, which takes a few seconds)')

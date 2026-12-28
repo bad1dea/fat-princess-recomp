@@ -19,7 +19,7 @@ it on your computer from your own copy. Keep the result to yourself.
 2. Make a folder called `import` in it and put your game's `.pkg` and `.rap` files there (see "What you need").
 3. Windows: double-click `setup.bat`. Linux: run `bash setup.sh` in a terminal.
 
-The setup asks before it installs the compilers it needs, then translates, compiles and starts the game. Compiling takes
+The setup asks before it installs the compilers it needs and whether to set up online play, then translates, compiles and starts the game. Compiling takes
 a few minutes on a fast PC and half an hour or more on a slow one. If something is missing it says what; fix it and run
 it again, finished steps are skipped.
 
@@ -51,8 +51,8 @@ Linux PC and copy the `play` folder over (not tried yet).
 
 ## Online play
 
-Online play runs on our own server, not Sony's, and needs a free account. A program you built yourself does not know the
-address until you give it one:
+Online play runs on our own server, not Sony's, and needs a free account. The setup asks "Set up online play?"; answer
+`y` and it fills in the settings, so you can go straight to step 3. To do it by hand, or if you answered no:
 
 1. Close the game. Open `settings.ini` in the `play` folder with a text editor (if it is not there, create it).
 2. Set these lines. Change a line if it is already there, add it if not:

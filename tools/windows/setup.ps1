@@ -2,11 +2,12 @@
 Windows setup, started by setup.bat: installs Git, Python and Visual Studio's C++ tools if they are missing (asks first),
 then runs tools\setup.py, which builds the game from your own copy and starts it.
 
-  -Yes       do not ask before installing
+  -Yes       do not ask anything; online play is left alone unless -Online is given
+  -Online    fill in the online settings without asking
   -Check     only check the tools and fetch the framework; needs no game files
   -NoStart   build, but do not start the game
 #>
-param([switch]$Yes, [switch]$Check, [switch]$NoStart)
+param([switch]$Yes, [switch]$Online, [switch]$Check, [switch]$NoStart)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 Set-Location $root
@@ -66,6 +67,7 @@ Write-Host ('  Python: ' + $python)
 $setupArgs = @((Join-Path $root 'tools\setup.py'))
 if ($Check) { $setupArgs += '--check' }
 if ($NoStart) { $setupArgs += '--no-start' }
+if ($Online) { $setupArgs += '--online' } elseif ($Yes) { $setupArgs += '--no-online' }
 $env:PYTHONUTF8 = '1'
 & $python @setupArgs
 exit $LASTEXITCODE

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Linux setup: installs the build tools if they are missing (asks first), then builds and starts the game.
-# Put your .pkg and .rap files in the import folder, then run:  ./setup.sh      Options: see tools/setup.py; -y does not ask.
+# Put your .pkg and .rap files in the import folder, then run:  ./setup.sh      Options: see tools/setup.py; -y does not ask
+# anything and leaves online play alone unless --online is given.
 set -euo pipefail
 cd "$(dirname "$0")"
 yes=0; args=()
-for a in "$@"; do if [ "$a" = -y ]; then yes=1; else args+=("$a"); fi; done
+for a in "$@"; do if [ "$a" = -y ]; then yes=1; args=(--no-online "${args[@]}"); else args+=("$a"); fi; done
 [ "$(uname -s)" = Linux ] || { echo "This script is for Linux. On Windows run setup.bat."; exit 1; }
 
 . /etc/os-release
