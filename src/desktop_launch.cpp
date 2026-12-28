@@ -109,6 +109,18 @@ bool make_link(const fs::path& target, const fs::path& link) {   // directory li
 }
 }  // namespace
 
+extern "C" void fp_apply_script_patches(void);
+
+// Called by fp_settings_startup, which runs before main(): the settings and the game folder are next to the program unless a
+// launcher or a test tool says otherwise. Without this the settings were read from the user's config folder and
+// addons/patch.qrk (Fat Options, the account page) was never built.
+extern "C" void fp_desktop_paths(void) {
+    if (std::getenv("PS3_VFS_ROOT")) return;
+    const std::string d = program_dir().string();
+    put("FP_CONFIG", d + "/settings.ini");
+    put("FP_GAME_DIR", d + "/game/USRDIR");
+}
+
 namespace { std::vector<std::string> g_restart_args; }
 
 // Starts the game again with the same arguments and environment (a new player name is only read at start-up) and ends this one.
@@ -198,6 +210,7 @@ extern "C" void fp_desktop_prepare(int* argc, char*** argv) {
     put("AUDIO_RATE", "1");
     put("FP_GAME_DIR", d + "/game/USRDIR");
     put("FP_CONFIG", d + "/settings.ini");
+    fp_apply_script_patches();   // the first start has only just unpacked the game; later starts find it up to date
     if (*argc < 2) {
         static std::string elf = (dir / "elf/retail-game-verified.elf").string();
         static char* args[3] = {(*argv)[0], elf.data(), nullptr};

@@ -305,6 +305,7 @@ if(FP_BUILD_GAME)
         target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/ps5_launch.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/ps5_platform.c")
       else()
         target_sources(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/desktop_launch.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/game_import.cpp")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/settings.cpp" TARGET_DIRECTORY MyGameRecomp APPEND PROPERTY COMPILE_DEFINITIONS FP_DESKTOP_LAUNCH=1)
       endif()
       target_include_directories(MyGameRecomp PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/private/lift")   # fp_keys.inc comes with the private bundle
     endif()

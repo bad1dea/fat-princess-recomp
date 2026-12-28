@@ -51,11 +51,35 @@ Linux PC and copy the `play` folder over (not tried yet).
 
 ## Online play
 
-A program you built yourself has no server address in it, so it plays offline unless you enter one in the settings.
+Online play runs on our own server, not Sony's, and needs a free account. A program you built yourself does not know the
+address until you give it one:
 
-With a server set, choose Play With Others. If you are not signed in, Register opens the sign-up page in your browser:
-pick a name and a password, enter your email address and click the link in the message we send. Then come back to the game and sign
-in. One account per email address. Cheats and the debug tools are switched off while online play is on.
+1. Close the game. Open `settings.ini` in the `play` folder with a text editor (if it is not there, create it).
+2. Set these lines. Change a line if it is already there, add it if not:
+
+   ```
+   online=ON
+   server=play.srsly.cool:36100
+   join_url=https://join.srsly.cool/join
+   ```
+
+3. Start the game and choose Play With Others. If you are not signed in, the account page opens:
+   - Register / Reset opens <https://join.srsly.cool/join> in your browser. Pick a name and a password, enter your
+     email address and click the link in the message we send. One account per email address.
+   - Sign In With Code shows a QR code and a short code. Scan it, or open <https://join.srsly.cool/link> on any device,
+     sign in there and approve. The game signs in by itself.
+
+| Setting | What it is |
+|---|---|
+| `online` | `ON` or `OFF`. `OFF` never connects |
+| `server` | the game server, as `host:port` |
+| `join_url` | the page Register / Reset opens |
+| `p2p_port` | the port for direct connections between players, 3658 unless you change it |
+
+"Cannot reach the server" means the `server` line is missing or wrong, or port 36100 (TCP and UDP) is blocked on your
+network. You can also change the address in the game: F1, then ONLINE.
+
+Cheats and the debug tools are switched off while online play is on.
 
 ## Building by hand
 

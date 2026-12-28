@@ -347,6 +347,9 @@ extern "C" void fp_apply_script_patches() {
         const std::string blob = build_archive(items);
         const bool ok = std::fwrite(blob.data(), 1, blob.size(), f) == blob.size();
         std::fclose(f);
+#ifdef _WIN32
+        if (ok) std::remove(target.c_str());   // rename does not replace a file on Windows
+#endif
         if (ok && std::rename(tmp.c_str(), target.c_str()) == 0) {
             if (FILE* k = std::fopen(keyfile.c_str(), "wb")) { std::fwrite(key.data(), 1, key.size(), k); std::fclose(k); }
             std::fprintf(stderr, "[fp-patch] wrote %s (%zu scripts, timing %s, debug combos %s)\n", target.c_str(), items.size(),

@@ -843,7 +843,13 @@ void export_environment() {
 
 // Loads the saved settings and exports the environment. A constructor at start-up, and again from fp_ios_prepare: on iPhone the
 // settings file's folder is only set once the launcher has run, after the constructors.
+#ifdef FP_DESKTOP_LAUNCH
+extern "C" void fp_desktop_paths(void);
+#endif
 extern "C" void fp_settings_startup() {
+#ifdef FP_DESKTOP_LAUNCH
+    fp_desktop_paths();
+#endif
 #ifndef FP_DEBUG_MENU
     // Release builds take none of the test and debug hooks from the environment (script files for pad and console input,
     // cheat patches, menu and test-route switches, memory and pass dumps, the anonymous-play switch). They are cleared
