@@ -7,6 +7,12 @@ through Vulkan (Metal on Apple devices, through MoltenVK).
 It is not affiliated with or endorsed by Sony or the game's developers. The project contains no game code, data,
 art, keys or firmware that you did not supply yourself.
 
+## Getting a build
+
+There is no public download at the moment, and this repository does not build a playable game by itself. The build
+also needs the C++ code translated from the game's executable, which is not included here because it comes from the
+game. The files attached to the Actions runs are encrypted and deleted after three days, so they are of no use as downloads.
+
 ## What works
 
 - Linux and Windows: the game plays offline and online, with up to four local players.
@@ -17,12 +23,16 @@ art, keys or firmware that you did not supply yourself.
 ## What you need
 
 - Your own copy of the Fat Princess package for the US PSN release (title NPUA80139): the game `.pkg` and its
-  licence `.rap`. If you own the optional expansion, its `.pkg` and `.rap` go in too.
+  licence `.rap`. If you own the optional expansion, its `.pkg` and `.rap` go in too. Other regions do not work.
+- Keep the original name of each `.rap`; the program finds the licence by it. The content ids are
+  `NPUA80139_00-FATPRINCESS00001` (game) and `NPUA80139_00-FATPRINCESSEXP01` (expansion).
 - A graphics card with Vulkan support.
 
 ## Setting it up
 
-1. Download the zip for your system from the releases page and unpack it.
+These steps are for people who already have a build.
+
+1. Unpack the zip for your system.
 2. Make a folder called `import` next to the program and put the `.pkg` and `.rap` files in it.
 3. Start the program. The first start unpacks the game (a few seconds for about 400 MB of files), then
    the game opens. Later starts go straight in.
