@@ -190,7 +190,8 @@ if (-not $SkipDeps) {
         $code = Run (Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat') @('-disableMetrics')
         if ($code -ne 0) { Fail 'vcpkg bootstrap failed.' }
     }
-    $code = Run (Join-Path $vcpkgRoot 'vcpkg.exe') @('install', 'sdl2', 'zlib', 'glslang', 'vulkan-headers', ('--triplet=' + $triplet), '--clean-after-build')
+    # SDL's Vulkan support is an extra in vcpkg; without it the game runs with no window. --recurse replaces an SDL built without it.
+    $code = Run (Join-Path $vcpkgRoot 'vcpkg.exe') @('install', '--recurse', 'sdl2[vulkan]', 'zlib', 'glslang', 'vulkan-headers', ('--triplet=' + $triplet), '--clean-after-build')
     if ($code -ne 0) { Fail 'vcpkg could not install the libraries (sdl2 zlib glslang vulkan-headers). The first error above says which one.' }
 } else {
     Say '  -SkipDeps: using whatever is already in build\deps\vcpkg\installed'
@@ -246,10 +247,6 @@ $m = [regex]::Match($py, 'README = """(.*?)"""', 'Singleline')
 if ($m.Success) {
     $readme = $m.Groups[1].Value.Replace('{run}', 'run.bat').Replace('{where}', 'next to run.bat')
     [System.IO.File]::WriteAllText((Join-Path $out 'README.txt'), $readme, [System.Text.Encoding]::ASCII)
-}
-$ini = Join-Path $out 'settings.ini'
-if (-not (Test-Path $ini)) {
-    Set-Content -Path $ini -Encoding ASCII -Value @('fps_cap=AUTO', 'online=ON', 'server=127.0.0.1:36100', 'name=WinVS', 'p2p_port=3658')
 }
 if (-not $GameFrom -and (Test-Path 'C:\Apps\fat-princess-windows\game')) { $GameFrom = 'C:\Apps\fat-princess-windows' }
 if ($GameFrom -and (Test-Path (Join-Path $GameFrom 'game'))) {

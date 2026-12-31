@@ -300,7 +300,19 @@ extern "C" int fp_backend_init(uint32_t width, uint32_t height, const char* titl
     }
 #endif
     std::fprintf(stderr, "[fp-gfx] renderer: Vulkan\n");
-    return rsx_vulkan_backend_init(width, height, title);
+    const int result = rsx_vulkan_backend_init(width, height, title);
+#if !defined(__PROSPERO__) && !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IOS)
+    // Without a window the backend goes on and draws to nowhere: say so instead of running unseen.
+    const char* window = std::getenv("PS3RECOMP_VK_WINDOW");
+    bool open = false;
+    for (Uint32 id = 1; id <= 16 && !open; ++id) open = SDL_GetWindowFromID(id) != nullptr;
+    if (window && *window && *window != '0' && !open) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Fat Princess", "The game could not open its window.\n\n"
+            "It needs a graphics card and driver with Vulkan support. Updating the graphics driver usually helps.", nullptr);
+        std::_Exit(1);
+    }
+#endif
+    return result;
 }
 
 extern "C" uint32_t cellGcm_flip_request_count(void);

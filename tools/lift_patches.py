@@ -266,6 +266,11 @@ for name, bit, fname, where, old, new in PATCHES:
     src = path.read_text()
     if new in src:
         continue
+    # lift_restrict.py leaves __restrict off some functions, and which ones differs between lifts.
+    if src.count(old) == 0 and "(ppu_context* __restrict ctx)" in old:
+        old, new = (t.replace("(ppu_context* __restrict ctx)", "(ppu_context* ctx)") for t in (old, new))
+        if new in src:
+            continue
     if name == "guestai" and "func_000272E8" in where:
         legacy = new.replace(
             "FP_PATCH(29) && vm_read8(0xD6F660) && !vm_read8(0xF01804 + 0x31)",
