@@ -1,0 +1,124 @@
+diff --git a/libs/network/np_psnr.c b/libs/network/np_psnr.c
+index ce154de..3bad8c1 100644
+--- a/libs/network/np_psnr.c
++++ b/libs/network/np_psnr.c
+@@ -106,12 +106,26 @@ const char* np_psnr_online_id(void)
+     return id ? id : np_fake_username();
+ }
+ 
+-uint16_t np_psnr_p2p_port(void)
++static uint16_t s_port_wanted, s_port_used;   /* the port taken instead, while PS3_NET_P2P_PORT stays the same */
++
++static uint16_t p2p_port_setting(void)
+ {
+     const char* p = getenv("PS3_NET_P2P_PORT");
+     return (uint16_t)(p ? atoi(p) : 3658);
+ }
+ 
++uint16_t np_psnr_p2p_port(void)
++{
++    uint16_t want = p2p_port_setting();
++    return s_port_used && s_port_wanted == want ? s_port_used : want;
++}
++
++void np_psnr_use_p2p_port(uint16_t port)
++{
++    s_port_wanted = p2p_port_setting();
++    s_port_used = port;
++}
++
+ /* Drops the server connection and allows a new attempt at the next ContextStart, with the current
+  * PSNR_SERVER / PS3_NET_P2P_PORT (settings menu, server changed or online switched). */
+ /* The server turned the sign-in down (no account, wrong token): the network is fine, so NP keeps reporting
+diff --git a/libs/network/np_psnr.h b/libs/network/np_psnr.h
+index 758bcff..1520eb5 100644
+--- a/libs/network/np_psnr.h
++++ b/libs/network/np_psnr.h
+@@ -51,6 +51,8 @@ const char* np_psnr_identity(void);
+ /* The player's online ID, and the P2P port this instance binds and advertises. */
+ const char* np_psnr_online_id(void);
+ uint16_t    np_psnr_p2p_port(void);
++/* The setting's port was taken by another program: this one is used and reported instead. */
++void np_psnr_use_p2p_port(uint16_t port);
+ 
+ /* Send a request; fn(user, reply) runs from np_psnr_pump(). A reply of
+  * type 0 means the connection dropped before it came. 0 if not sent. */
+diff --git a/libs/network/sysNet.c b/libs/network/sysNet.c
+index 8275f7c..45c424b 100644
+--- a/libs/network/sysNet.c
++++ b/libs/network/sysNet.c
+@@ -434,7 +434,30 @@ int32_t sys_net_bnet_bind(int32_t s, const sys_net_sockaddr* addr, uint32_t addr
+ #endif
+         }
+     }
+-    if (bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR) {
++    int bound = 0;
++    if (s_sockets[s].p2p && !s_sockets[s].stream && s_p2p_dgram < 0) {
++        /* The title asks for SO_REUSEADDR. With it a second copy of the game on
++         * this machine opens the same port and takes the first one's packets,
++         * and that one's peers drop out. So claim the port, and if it is taken
++         * use the next free one; psnr tells peers which. */
++        int off = 0;
++        uint16_t port = ntohs(a.sin_port);
++        setsockopt(s_sockets[s].host_fd, SOL_SOCKET, SO_REUSEADDR, (const char*)&off, sizeof(off));
++#ifdef _WIN32
++        int on = 1;
++        setsockopt(s_sockets[s].host_fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char*)&on, sizeof(on));
++#endif
++        for (int i = 0; i < 16 && !bound; i++) {
++            a.sin_port = htons((uint16_t)(port + i));
++            bound = bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) != HOST_SOCKET_ERROR;
++            if (bound && i) {
++                printf("[sys_net] P2P port %u is in use, taking %u\n", port, port + i);
++                np_psnr_use_p2p_port((uint16_t)(port + i));
++            }
++        }
++        if (!bound) a.sin_port = htons(port);
++    }
++    if (!bound && bind(s_sockets[s].host_fd, (struct sockaddr*)&a, sizeof(a)) == HOST_SOCKET_ERROR) {
+         /* Last resort for a P2P stream socket that still can't share the
+          * port: an ephemeral one. It connects, but titles that check the
+          * source port will ignore what it sends. */
+diff --git a/libs/network/tests/test_sys_net.c b/libs/network/tests/test_sys_net.c
+index e9f7888..500369a 100644
+--- a/libs/network/tests/test_sys_net.c
++++ b/libs/network/tests/test_sys_net.c
+@@ -26,6 +26,7 @@ void spu_coh_notify_write(uint32_t addr) { (void)addr; }
+ void ps3_ww_report_inline(uint32_t addr, uint64_t val, int width) { (void)addr; (void)val; (void)width; }
+ static uint16_t s_p2p_port = 36658;
+ uint16_t np_psnr_p2p_port(void) { return s_p2p_port; }
++void np_psnr_use_p2p_port(uint16_t port) { s_p2p_port = port; }
+ 
+ /* np_psnr's side of NAT traversal (tested for real in test_np_nat.c): here,
+  * only that sysNet registers the P2P datagram socket and drops what the
+@@ -246,6 +247,30 @@ int main(void)
+     assert(C1("socketclose", p2p) == 0);
+     assert(!s_sender);   /* closing it unregisters */
+ 
++    /* Another program holds the port, and shares it (an older copy of the
++     * game): the title's own SO_REUSEADDR must not make this one take that
++     * program's packets. The next free port is used and reported. */
++    {
++        struct sockaddr_in o;
++        int on = 1;
++        host_socket_t other = socket(AF_INET, SOCK_DGRAM, 0);
++        memset(&o, 0, sizeof(o));
++        o.sin_family = AF_INET;
++        o.sin_port = htons(36658);
++        setsockopt(other, SOL_SOCKET, SO_REUSEADDR, (const char*)&on, sizeof(on));
++        assert(bind(other, (struct sockaddr*)&o, sizeof(o)) == 0);
++        int32_t q = C3("socket", SYS_NET_AF_INET, 6, 0);
++        vm_write32(BUF, 1);
++        assert(call("setsockopt", q, SYS_NET_SOL_SOCKET, SYS_NET_SO_REUSEADDR, BUF, 4, 0) == 0);
++        put_sockaddr(ADDR_A, 0x0A000001u, 3658);
++        assert(C3("bind", q, ADDR_A, 16) == 0);
++        vm_write32(LEN, 16);
++        assert(C3("getsockname", q, ADDR_B, LEN) == 0);
++        assert(vm_read16(ADDR_B + 2) == 36659 && np_psnr_p2p_port() == 36659);
++        assert(C1("socketclose", q) == 0);
++        host_closesocket(other);
++    }
++
+     /* P2P streams: an instance's listener and the socket it connects out
+      * with share its P2P port, so the peer accepts a connection whose source
+      * port is the P2P port signaling reported -- titles check it. */
