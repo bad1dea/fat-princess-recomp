@@ -476,7 +476,7 @@ extern "C" void fp_backend_present(void) {
         const char* path=std::getenv("FP_STATS_CSV");
         if(!path || !*path) return nullptr;
         FILE* f=std::fopen(path,"w");
-        if(f) {std::fputs("elapsed_ms,frame,flip,frame_ms,draws,submissions,submit_wait_ms,surface,width,height,center_hex,mean_luma,dark_samples,duplicate,luma_drop,fifo_wall_ms,present_wall_ms,submit_total\n",f);std::setvbuf(f,nullptr,_IOLBF,0);}
+        if(f) {std::fputs("elapsed_ms,frame,flip,frame_ms,draws,submissions,submit_wait_ms,surface,width,height,center_hex,mean_luma,dark_samples,duplicate,luma_drop,fifo_wall_ms,present_wall_ms,submit_total\n",f);std::setvbuf(f,nullptr,_IOLBF,4096);}
         else std::fprintf(stderr,"[fp-stats] cannot open %s\n",path);
         return f;
     }();

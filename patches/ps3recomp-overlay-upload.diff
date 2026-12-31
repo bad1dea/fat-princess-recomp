@@ -1,0 +1,73 @@
+diff --git a/libs/video/rsx_vulkan_backend.c b/libs/video/rsx_vulkan_backend.c
+index c355cf0..cd013b8 100644
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -5637,6 +5637,26 @@ void rsx_vulkan_backend_set_fullscreen(int on)
+     if (s_vk.window) SDL_SetWindowFullscreen(s_vk.window, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+ }
+ 
++/* Overlay pixels are put together here and copied to the mapped buffer in one go. That buffer is usually write-combined:
++ * swapping red and blue in place read it back and took 40 to 100 ms for the statistics panel on Windows. */
++static uint8_t* s_overlay_scratch;
++static size_t s_overlay_scratch_size;
++static uint8_t* vk_overlay_scratch(size_t bytes)
++{
++    if (bytes > s_overlay_scratch_size) {
++        uint8_t* p = realloc(s_overlay_scratch, bytes);
++        if (!p) return NULL;
++        s_overlay_scratch = p;
++        s_overlay_scratch_size = bytes;
++    }
++    return s_overlay_scratch;
++}
++static void vk_overlay_swap_rb(uint8_t* p, size_t pixels)
++{
++    if (s_vk.sc_format != VK_FORMAT_B8G8R8A8_UNORM && s_vk.sc_format != VK_FORMAT_B8G8R8A8_SRGB) return;
++    for (size_t i = 0; i < pixels; i++) { uint8_t t = p[i*4]; p[i*4] = p[i*4+2]; p[i*4+2] = t; }
++}
++
+ void rsx_vulkan_backend_set_debug_overlay(const uint8_t* rgba,u32 w,u32 h,const char* title) {
+     if(s_vk.window && title) SDL_SetWindowTitle(s_vk.window,title);
+     if(!s_vk.windowed || !rgba || !w || !h || w>2048 || h>1536) {
+@@ -5661,18 +5681,18 @@ void rsx_vulkan_backend_set_debug_overlay(const uint8_t* rgba,u32 w,u32 h,const
+        !s_debug_overlay.coherent) return;
+     if(s_vk.sc_format != VK_FORMAT_B8G8R8A8_UNORM && s_vk.sc_format != VK_FORMAT_B8G8R8A8_SRGB &&
+        s_vk.sc_format != VK_FORMAT_R8G8B8A8_UNORM && s_vk.sc_format != VK_FORMAT_R8G8B8A8_SRGB) return;
+-    vk_flush_at("overlay update");   /* an async present may still be copying the previous contents */
+-    uint8_t* pixels=s_debug_overlay.ptr;
++    uint8_t* pixels=vk_overlay_scratch((size_t)w*h*4);
++    if(!pixels) return;
+     if(w==source_w && h==source_h) memcpy(pixels,rgba,(size_t)w*h*4);
+     else for(u32 y=0;y<h;y++) for(u32 x=0;x<w;x++) {
+         const size_t src=((size_t)((uint64_t)y*source_h/h)*source_w+(uint64_t)x*source_w/w)*4;
+         memcpy(pixels+((size_t)y*w+x)*4,rgba+src,4);
+     }
++    vk_flush_at("overlay update");   /* an async present may still be copying the previous contents */
+     if(s_overlay_opacity<0.99f && !vk_ensure_buffer(&s_hud_rgba,(VkDeviceSize)w*h*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) && s_hud_rgba.coherent)
+         memcpy(s_hud_rgba.ptr,pixels,(size_t)w*h*4);
+-    if(s_vk.sc_format==VK_FORMAT_B8G8R8A8_UNORM || s_vk.sc_format==VK_FORMAT_B8G8R8A8_SRGB) {
+-        for(size_t i=0;i<(size_t)w*h;i++) { uint8_t r=pixels[i*4];pixels[i*4]=pixels[i*4+2];pixels[i*4+2]=r; }
+-    }
++    vk_overlay_swap_rb(pixels,(size_t)w*h);
++    memcpy(s_debug_overlay.ptr,pixels,(size_t)w*h*4);
+     s_debug_scale=(float)w/source_w;
+     s_debug_draw_radius=(u32)(s_debug_radius*s_debug_scale);
+     s_debug_width=w;s_debug_height=h;
+@@ -5695,12 +5715,12 @@ void rsx_vulkan_backend_set_notify_overlay(const uint8_t* rgba, u32 w, u32 h, u3
+     if (vk_ensure_buffer(&s_notify, (VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT) || !s_notify.coherent) return;
+     if (s_vk.sc_format != VK_FORMAT_B8G8R8A8_UNORM && s_vk.sc_format != VK_FORMAT_B8G8R8A8_SRGB &&
+         s_vk.sc_format != VK_FORMAT_R8G8B8A8_UNORM && s_vk.sc_format != VK_FORMAT_R8G8B8A8_SRGB) return;
++    uint8_t* pixels = vk_overlay_scratch((size_t)w * h * 4);
++    if (!pixels) return;
++    memcpy(pixels, rgba, (size_t)w * h * 4);
++    vk_overlay_swap_rb(pixels, (size_t)w * h);
+     vk_flush_at("notify update");   /* an async present may still be copying the previous contents */
+-    memcpy(s_notify.ptr, rgba, (size_t)w * h * 4);
+-    if (s_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || s_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB) {
+-        uint8_t* p = s_notify.ptr;
+-        for (size_t i = 0; i < (size_t)w * h; i++) { uint8_t t = p[i*4]; p[i*4] = p[i*4+2]; p[i*4+2] = t; }
+-    }
++    memcpy(s_notify.ptr, pixels, (size_t)w * h * 4);
+     s_notify_radius = radius;
+     s_notify_w = w; s_notify_h = h;
+ }

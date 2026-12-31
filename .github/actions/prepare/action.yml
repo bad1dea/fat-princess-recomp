@@ -87,6 +87,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-pad-lock.diff
         # A second copy of the game on one machine takes the next free P2P port.
         git apply --whitespace=nowarn ../../patches/ps3recomp-p2p-port.diff
+        # The F1 menu and the statistics panel no longer read back write-combined memory (40 to 100 ms per update on Windows).
+        git apply --whitespace=nowarn ../../patches/ps3recomp-overlay-upload.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
