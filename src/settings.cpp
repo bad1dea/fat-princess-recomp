@@ -1924,12 +1924,20 @@ bool settings_restart_planned() { return restart_planned(); }
 void settings_online_prepare() {
     init_items();
     if (account_name().empty() || find("account_token")->value.empty() || !on("online")) return;
+    // The game connects only when it starts NP, the first time in. Later visits keep the connection they have, and get a new
+    // one here if it was lost or the account or server changed; dropping it each time left the game with no server.
+    static std::string prepared;
+    const std::string want = find("server")->value + "\n" + account_name() + "\n" + find("account_token")->value + "\n" + find("p2p_port")->value;
+    const bool again = !prepared.empty();
+    if (prepared == want && np_psnr_connected()) return;
+    prepared = want;
     apply_network();
     set_env("PS3_NP_ACCOUNT_TOKEN", find("account_token")->value);
     np_psnr_set_identity(account_name().c_str());
     restart_if_name_changed(account_name());
     np_psnr_reset();
-    std::printf("[fp-menu] online prepared for %s\n", account_name().c_str());
+    if (again) np_psnr_connect("NPWR00737_00");
+    std::printf("[fp-menu] online prepared for %s%s\n", account_name().c_str(), again ? np_psnr_connected() ? ", connected again" : ", server not reached" : "");
 }
 std::string settings_notice() { return notice; }
 bool settings_link_active() { return g_link.active; }
