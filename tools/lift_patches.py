@@ -3,7 +3,7 @@
 
 Patches swap statements in the lifted C. Optional patches use FP_PATCH(n), set from FP_CHEATS;
 core corrections apply unconditionally. Anchors must match exactly once.
-Usage: lift_patches.py [LIFT_DIR]
+Usage: lift_patches.py [LIFT_DIR] [--only NAME]   (--only: a later correction, on a lift that has the rest already)
 """
 import sys
 from pathlib import Path
@@ -109,6 +109,78 @@ PATCHES = [
      "        ctx->lr = 0x002139E0; func_00213238(ctx); DRAIN_TRAMPOLINE(ctx);\n",
      "        ctx->lr = 0x002139E0; func_00213238(ctx); DRAIN_TRAMPOLINE(ctx);\n"
      "        ctx->gpr[3] = fp_ai_graph_water_route(ctx);\n"),
+    # Not gated: func_0047FFA8 tops up the pool the physics jobs take memory from. CellSlabMemoryManager and the PhysX
+    # thread can run it at the same time; both then fill the same empty slot, so the pool counts more free entries than its
+    # bitmap has. Once the real ones are gone the jobs search for ever and the game freezes. One thread at a time: the second
+    # finds the pool full and returns.
+    ("poolrefill", None, "ppu_recomp_033.cpp", "func_0047FC18 (before it: the lock and atomic helpers)",
+     "void func_0047FC18(ppu_context* __restrict ctx) {\n",
+     "#include <mutex>\n"
+     "static std::mutex g_pool_refill;\n"
+     "static uint32_t pool_load(ppu_context* ctx, uint32_t ea) { ctx->reserve_addr = ea; return vm_read32(ea); } // ppu_stwcx32 fails without the reservation\n"
+     "static bool pool_store(ppu_context* ctx, uint32_t ea, uint32_t was, uint32_t now) { const bool ok = ppu_stwcx32(ea, was, now); ctx->reserve_addr = 0; return ok; }\n"
+     "static bool pool_take(ppu_context* ctx, uint32_t ea) { for (;;) { const uint32_t v = pool_load(ctx, ea); if (!(v & 0x7FFFFFFFu)) return false; if (pool_store(ctx, ea, v, v - 1)) return true; } }\n"
+     "static void pool_give(ppu_context* ctx, uint32_t ea) { for (;;) { const uint32_t v = pool_load(ctx, ea); if (pool_store(ctx, ea, v, v + 1)) return; } }\n"
+     "static bool pool_claim(ppu_context* ctx, uint32_t pool, uint32_t block, uint32_t word, uint32_t bit) {\n"
+     "        if (!pool_take(ctx, pool)) return false;\n"
+     "        if (!pool_take(ctx, block + 8)) { pool_give(ctx, pool); return false; }\n"
+     "        for (;;) { const uint32_t v = pool_load(ctx, word); if (v & bit) break; if (pool_store(ctx, word, v, v | bit)) return true; }\n"
+     "        pool_give(ctx, block + 8); pool_give(ctx, pool); return false;\n"
+     "}\n"
+     "void func_0047FC18(ppu_context* __restrict ctx) {\n"),
+    ("poolrefill", None, "ppu_recomp_033.cpp", "func_0047FFA8 (refill of the physics memory pool)",
+     "void func_0047FFA8(ppu_context* __restrict ctx) {\n",
+     "void func_0047FFA8(ppu_context* __restrict ctx) {\n"
+     "        const std::lock_guard<std::mutex> pool_refill_lock(g_pool_refill);\n"),
+    # The two trims undo a refill. They lowered the same counters and set the same bitmap words with a plain read and write
+    # while the jobs and the refill change them atomically, so updates got lost and the free count drifted from the bitmap.
+    # Reserve one free entry, then claim its bit; an entry a job took meanwhile is skipped.
+    ("poolrefill", None, "ppu_recomp_033.cpp", "func_0047FC18 (trim: claim the entry before its memory is freed)",
+     "        ctx->gpr[0] = vm_read32(ctx->gpr[24] + 0x8);\n"
+     "        ctx->gpr[26] = ctx->gpr[26] + (int64_t)(-1);\n"
+     "        ctx->gpr[0] = ctx->gpr[9] | ctx->gpr[0];\n"
+     "        vm_write32(ctx->gpr[24] + 0x8, ctx->gpr[0]);\n",
+     "        if (!pool_claim(ctx, vm_read32(ctx->gpr[20]), (uint32_t)ctx->gpr[29], (uint32_t)ctx->gpr[24] + 8, (uint32_t)ctx->gpr[9])) goto loc_0047FCD0;\n"
+     "        ctx->gpr[26] = ctx->gpr[26] + (int64_t)(-1);\n"),
+    ("poolrefill", None, "ppu_recomp_033.cpp", "func_0047FC18 (trim: the counters)",
+     "        ctx->gpr[11] = vm_read32(ctx->gpr[29] + 0x4);\n"
+     "        ctx->gpr[9] = vm_read32(ctx->gpr[29] + 0x8);\n"
+     "        ctx->gpr[11] = ctx->gpr[11] + (int64_t)(-1);\n"
+     "        ctx->gpr[9] = ctx->gpr[9] + (int64_t)(-1);\n"
+     "        vm_write32(ctx->gpr[29] + 0x4, ctx->gpr[11]);\n"
+     "        vm_write32(ctx->gpr[29] + 0x8, ctx->gpr[9]);\n"
+     "        ctx->gpr[10] = vm_read32(ctx->gpr[20] + 0x0);\n"
+     "        ctx->gpr[9] = vm_read32(ctx->gpr[10] + 0x0);\n"
+     "        ctx->gpr[9] = ctx->gpr[9] + (int64_t)(-1);\n"
+     "        vm_write32(ctx->gpr[10] + 0x0, ctx->gpr[9]);\n"
+     "        ctx->gpr[11] = vm_read32(ctx->gpr[27] + 0x4);\n"
+     "        ctx->gpr[11] = ctx->gpr[11] + (int64_t)(-1);\n"
+     "        vm_write32(ctx->gpr[27] + 0x4, ctx->gpr[11]);\n",
+     "        pool_take(ctx, (uint32_t)ctx->gpr[29] + 4);\n"
+     "        { const std::lock_guard<std::mutex> pool_count_lock(g_pool_refill); vm_write32(ctx->gpr[27] + 0x4, vm_read32(ctx->gpr[27] + 0x4) - 1); }\n"),
+    ("poolrefill", None, "ppu_recomp_033.cpp", "func_00481F58 (trim: claim the entry before its memory is freed)",
+     "        ctx->gpr[0] = vm_read32(ctx->gpr[24] + 0x8);\n"
+     "        ctx->gpr[27] = ctx->gpr[27] + (int64_t)(-1);\n"
+     "        ctx->gpr[0] = ctx->gpr[9] | ctx->gpr[0];\n"
+     "        vm_write32(ctx->gpr[24] + 0x8, ctx->gpr[0]);\n",
+     "        if (!pool_claim(ctx, vm_read32(ctx->gpr[20]), (uint32_t)ctx->gpr[29], (uint32_t)ctx->gpr[24] + 8, (uint32_t)ctx->gpr[9])) goto loc_004820A8;\n"
+     "        ctx->gpr[27] = ctx->gpr[27] + (int64_t)(-1);\n"),
+    ("poolrefill", None, "ppu_recomp_033.cpp", "func_00481F58 (trim: the counters)",
+     "        ctx->gpr[11] = vm_read32(ctx->gpr[29] + 0x4);\n"
+     "        ctx->gpr[9] = vm_read32(ctx->gpr[29] + 0x8);\n"
+     "        ctx->gpr[11] = ctx->gpr[11] + (int64_t)(-1);\n"
+     "        ctx->gpr[9] = ctx->gpr[9] + (int64_t)(-1);\n"
+     "        vm_write32(ctx->gpr[29] + 0x4, ctx->gpr[11]);\n"
+     "        vm_write32(ctx->gpr[29] + 0x8, ctx->gpr[9]);\n"
+     "        ctx->gpr[10] = vm_read32(ctx->gpr[20] + 0x0);\n"
+     "        ctx->gpr[9] = vm_read32(ctx->gpr[10] + 0x0);\n"
+     "        ctx->gpr[9] = ctx->gpr[9] + (int64_t)(-1);\n"
+     "        vm_write32(ctx->gpr[10] + 0x0, ctx->gpr[9]);\n"
+     "        ctx->gpr[11] = vm_read32(ctx->gpr[25] + 0x4);\n"
+     "        ctx->gpr[11] = ctx->gpr[11] + (int64_t)(-1);\n"
+     "        vm_write32(ctx->gpr[25] + 0x4, ctx->gpr[11]);\n",
+     "        pool_take(ctx, (uint32_t)ctx->gpr[29] + 4);\n"
+     "        { const std::lock_guard<std::mutex> pool_count_lock(g_pool_refill); vm_write32(ctx->gpr[25] + 0x4, vm_read32(ctx->gpr[25] + 0x4) - 1); }\n"),
     # Not gated: the game's `echo` console command is a bare return in retail. The native menu pages added to
     # Twiddly Knobs (tools/make_menu_patch.py, src/menu_bridge.cpp) run `echo fp <verb> ...`; fp_menu_echo acts on
     # those and queues `sym set` replies, which are run through the console (func_001DE460, as the coopprompt patch
@@ -151,7 +223,13 @@ extern "C" int fp_ai_route_flooded_target(ppu_context* ctx);
 extern "C" int fp_ai_surface_combat(ppu_context* ctx);
 #endif
 '''
-lift = Path(sys.argv[1] if len(sys.argv) > 1 else "private/lift/game").resolve()
+args = sys.argv[1:]
+only = args.pop(args.index("--only") + 1) if "--only" in args else None
+if only:
+    args.remove("--only")
+    if only not in {p[0] for p in PATCHES}:
+        sys.exit(f"no patch named {only}")
+lift = Path(args[0] if args else "private/lift/game").resolve()
 header = lift / "ppu_recomp.h"
 text = header.read_text()
 anchor = "#ifndef PPU_NO_INLINE_LOADS\n"
@@ -182,6 +260,8 @@ if 'fp_ai_surface_combat' not in text:
         '#ifdef __cplusplus\nextern "C" int fp_ai_surface_combat(ppu_context*);\n#endif\n'+anchor,1))
 done = 0
 for name, bit, fname, where, old, new in PATCHES:
+    if only and name != only:
+        continue
     path = lift / fname
     src = path.read_text()
     if new in src:

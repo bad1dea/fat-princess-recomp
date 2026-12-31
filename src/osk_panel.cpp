@@ -10,6 +10,8 @@ extern "C" {
 #include "qrcodegen/qrcodegen.h"
 }
 
+const unsigned char* fp::ui_font_data() { return fp_ui_font_data; }
+
 namespace {
 using Color=std::array<unsigned char,3>;
 struct Font {

@@ -80,6 +80,11 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-ps5-perf.diff
         # NP stays ONLINE when the server turns a sign-in down (signed out), so signing in again can host without a restart.
         git apply --whitespace=nowarn ../../patches/ps3recomp-np-auth-online.diff
+        # Tells the host where textures live (button pictures in the game's fonts), and what each guest thread and SPU task is
+        # waiting for (freeze report).
+        git apply --whitespace=nowarn ../../patches/ps3recomp-icons-freeze.diff
+        # Reading the controllers and listing them for the button prompts happen on different threads.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-pad-lock.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
@@ -99,6 +104,8 @@ runs:
         rm -rf .fp-lift-src
         zstd -dq lift.tar.zst -o lift.tar && tar -xf lift.tar -C private/lift && rm lift.tar lift.tar.zst
         ls private/lift
+        # A freeze fix newer than the stored lift: one thread at a time refills the physics memory pool.
+        python3 tools/lift_patches.py private/lift/game --only poolrefill
         # Cheap guest-memory accessors in the lifted code's header (const globals instead of per-access calls).
         python3 tools/lift_vm_cache.py private/lift/game
         # Guest stores inline too (iOS only for now): the runtime's plain-store test in a header the lifted units include.

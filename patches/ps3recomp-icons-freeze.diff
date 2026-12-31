@@ -1,0 +1,88 @@
+diff --git a/libs/video/rsx_draw_engine.c b/libs/video/rsx_draw_engine.c
+index ed801ecb..01d84067 100644
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -915,6 +915,9 @@ static int eng_staging_reserve(u32 bytes)
+     return 1;
+ }
+ 
++/* The host may want to know where a texture lives in guest memory (button pictures in the game's fonts). */
++void (*g_rsx_texture_upload_hook)(u32 format, u32 width, u32 height, const u8* texels);
++
+ /* Decode a guest texture out of guest memory and hand every face and level to
+  * the backend. Returns the backend handle, or 0. */
+ static u32 eng_texture_upload_once(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
+@@ -929,6 +932,7 @@ static u32 eng_texture_upload_once(u32 location, u32 offset, u32 fmt, u32 w, u32
+     const u32 span = eng_texture_span(fmt, w, h, levels, pitch, cube);
+     const u8* src = eng_guest_ptr(NULL, location, offset, span);
+     if (!src) return 0;
++    if (g_rsx_texture_upload_hook) g_rsx_texture_upload_hook(fmt, w, h, src);
+ 
+     const u32 handle = g.be->texture_create(g.be->user, eng_texfmt(lv[0].tl.fmt),
+                                             w, h, nlv, faces, remap, fmt);
+diff --git a/runtime/ppu/ppu_loader.cpp b/runtime/ppu/ppu_loader.cpp
+index cac22c6d..7d4e70d7 100644
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -3267,6 +3267,10 @@ extern "C" void ppu_prof_stamp(void* ctx, unsigned lr);
+  * covers the Apple ARM64 cache line and the smaller desktop cache lines. */
+ extern "C" {
+ alignas(128) uint32_t g_sc_inflight[PS3_SC_INFLIGHT_MAX] = { 0 };
++/* For a freeze report: each guest thread's registers (its call's arguments are still in them while it waits) and
++ * how many syscalls it has made, which tells a stuck thread from a looping one. */
++alignas(128) ppu_context* g_sc_ctx[PS3_SC_INFLIGHT_MAX] = { nullptr };
++alignas(128) uint32_t g_sc_count[PS3_SC_INFLIGHT_MAX] = { 0 };
+ }
+ 
+ extern "C" void lv2_syscall(ppu_context* ctx)
+@@ -3295,7 +3299,7 @@ extern "C" void lv2_syscall(ppu_context* ctx)
+                       if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = 0; }
+     } _sg{ ctx };
+     { unsigned t = (unsigned)ctx->thread_id;
+-      if (t < PS3_SC_INFLIGHT_MAX) g_sc_inflight[t] = (uint32_t)num; }
++      if (t < PS3_SC_INFLIGHT_MAX) { g_sc_inflight[t] = (uint32_t)num; g_sc_ctx[t] = ctx; g_sc_count[t]++; } }
+     /* Guest-PC breadcrumb for the sampling profiler: record the syscall
+      * callsite (lr) in the runtime-side thread info. cia itself is the thread
+      * entry OPD (load-bearing for the entry trampoline) -- do not touch it. */
+diff --git a/runtime/spu/spu_workload.c b/runtime/spu/spu_workload.c
+index 42e47da8..934552e7 100644
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -1086,6 +1086,37 @@ void spu_taskset_parked_del(uint32_t taskset_ea, uint32_t taskId)
+         if (s_parked[i] == key) { s_parked[i] = 0; return; }
+ }
+ 
++/* For a freeze report: every task that has a host thread, whether it is running or waiting for a signal (and on which
++ * object), and tasks that were asked for but have no thread. Reads without locks: the holder of one may be what is stuck. */
++void spu_workload_report(FILE* out)
++{
++    extern uint8_t* vm_base;
++    int any = 0;
++    for (int i = 0; i < TS_TRACK; i++) {
++        const uint32_t ea = s_ts_run[i].ea;
++        if (!ea) continue;
++        const uint8_t* ts = vm_base + ea;
++        for (uint32_t t = 0; t < 128; t++) {
++            const uint8_t m = (uint8_t)(0x80u >> (t & 7));
++            const int host = (s_ts_run[i].running[t / 8] & m) != 0;
++            const int enabled = (ts[0x30 + t / 8] & m) != 0;
++            const int asked = ((ts[0x10 + t / 8] | ts[0x20 + t / 8]) & m) != 0;
++            const int signalled = (ts[CSTS_SIGNALLED + t / 8] & m) != 0;
++            if (!host && !enabled) continue;
++            any = 1;
++            const uint64_t key = ((uint64_t)ea << 32) | (uint64_t)(t + 1);
++            int parked = -1;
++            for (int k = 0; k < SPU_PARKED_MAX; k++) if (s_parked[k] == key) { parked = k; break; }
++            fprintf(out, "[freeze] SPU taskset 0x%08X task %u: ", ea, t);
++            if (!host) fprintf(out, "%s, no thread", asked ? "ASKED TO RUN" : "idle");
++            else if (parked >= 0) fprintf(out, "waiting for a signal (object 0x%08X)", s_parked_obj[parked]);
++            else fprintf(out, "running");
++            fprintf(out, "%s\n", signalled ? ", signal pending" : "");
++        }
++    }
++    if (!any) fprintf(out, "[freeze] no SPU tasks\n");
++}
++
+ /* Event bits owed to a task, keyed by the OBJECT it waits on (flag - 0x80).
+  *
+  * Writing the bits at Set time loses a race: the guest reads them from

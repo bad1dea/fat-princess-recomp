@@ -42,6 +42,7 @@ inline void keyboard_vertical(int& row,int& col,int direction,bool symbols) {
     row=(row+5+direction)%5;float distance=10000;
     for(const auto& key:keys)if(key.row==row && std::abs(key.x+key.w*.5f-x)<distance) { distance=std::abs(key.x+key.w*.5f-x);col=key.column; }
 }
+const unsigned char* ui_font_data();   // the interface font (TrueType), for other host drawing
 KeyboardView settings_keyboard_view();
 std::vector<uint8_t> keyboard_pixels(const KeyboardView&,unsigned& width,unsigned& height);
 struct TrophyCard { std::string name; int grade=4; std::vector<uint8_t> png; std::string hint, detail; };   // grade: 1 platinum .. 4 bronze

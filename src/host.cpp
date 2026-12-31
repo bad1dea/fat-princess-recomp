@@ -61,6 +61,8 @@ void pace_log(char kind) {
 #include "debug_hud.h"
 #include "overlay_stats.h"
 #include "settings.h"
+#include "button_icons.h"
+#include "freeze_report.h"
 #include "game_controls.h"
 #include "osk_panel.h"
 #include "trophy_ui.h"
@@ -413,9 +415,37 @@ static void fp_ring_store(uint32_t flip) {
     f9_down = f9;
 }
 static std::atomic<uint32_t> g_hang_presents{0};   // frames that reached fp_backend_present, for the hang watchdog
+static void (*g_hang_host_stacks)() = nullptr;     // host thread stacks, where the platform can write them
+// A hang leaves no trace in the log: the game stops presenting and the player kills it. When no flip arrives for
+// 12 s after the first 300 (counted at fp_backend_present: the title's flip requests kept counting during a Deck
+// hang), the log gets what every guest thread and SPU task is waiting for, then the host stacks; it
+// re-arms when frames come back. FP_HANG_DUMP=0 turns it off.
+[[maybe_unused]] static void hang_watchdog() {
+    const char* e = std::getenv("FP_HANG_DUMP");
+    if (e && e[0] == '0') return;
+    std::thread([] {
+        uint32_t last = 0; int still = 0; bool dumped = false;
+        std::vector<fp::ThreadSample> first;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            const uint32_t now = g_hang_presents.load(std::memory_order_relaxed);
+            if (now != last) { last = now; still = 0; dumped = false; continue; }
+            if (now < 300 || dumped) continue;
+            if (++still == 3) first = fp::freeze_sample();
+            if (still < 12) continue;
+            dumped = true;
+            std::fprintf(stderr, "\n[hang] no frame presented for 12 s (present %u)\n", now);
+            fp::freeze_report(first);
+            if (g_hang_host_stacks) g_hang_host_stacks();
+        }
+    }).detach();
+}
 extern "C" void fp_backend_present(void) {
     FPPresentTimingPause fifo_scope;
     g_hang_presents.fetch_add(1, std::memory_order_relaxed);
+#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+    static const bool watching = (hang_watchdog(), true); (void)watching;   // Linux starts it with the crash log
+#endif
     using Clock = std::chrono::steady_clock;
     static const bool trace = std::getenv("FP_PRESENT_TIMING") && std::strcmp(std::getenv("FP_PRESENT_TIMING"),"0");
     static uint32_t last_flip=0, count=0, duplicates=0, drops=0, previous_luma=0;
@@ -866,6 +896,7 @@ extern "C" int fp_backend_pump_messages(void) {
     }
     stats_key_down=stats_key;
     fp_trophy_cards_tick();
+    fp::button_icons_frame();
     {
         static bool menu_was_open=false;
         std::string panel;
@@ -1312,10 +1343,7 @@ void crash_handler(int sig, siginfo_t* info, void*) {
     signal(sig, SIG_DFL);
     raise(sig);
 }
-// A hang leaves no trace in the log: the game stops presenting and the player kills it. When no flip arrives for
-// 12 s after the first 300 (counted at fp_backend_present: the title's flip requests kept counting during a Deck
-// hang), every thread writes its host stack to the log once (resolve as for a crash); the dump
-// re-arms when frames come back. FP_HANG_DUMP=0 turns it off.
+// For hang_watchdog: every thread writes its host stack to the log (resolve as for a crash).
 void hang_stack_handler(int) {
     char name[24] = "?";
     prctl(PR_GET_NAME, name, 0, 0, 0);
@@ -1325,32 +1353,19 @@ void hang_stack_handler(int) {
     void* frames[32];
     backtrace_symbols_fd(frames, backtrace(frames, 32), 2);
 }
-void hang_watchdog() {
-    const char* e = std::getenv("FP_HANG_DUMP");
-    if (e && e[0] == '0') return;
-    signal(SIGUSR2, hang_stack_handler);
-    std::thread([] {
-        uint32_t last = 0; int still = 0; bool dumped = false;
-        for (;;) {
-            std::this_thread::sleep_for(std::chrono::seconds(1));
-            const uint32_t now = g_hang_presents.load(std::memory_order_relaxed);
-            if (now != last) { last = now; still = 0; dumped = false; continue; }
-            if (now < 300 || dumped || ++still < 12) continue;
-            dumped = true;
-            std::fprintf(stderr, "\n[hang] no frame presented for 12 s (present %u); thread stacks follow\n", now);
-            if (DIR* d = opendir("/proc/self/task")) {
-                const long self = syscall(SYS_gettid);
-                while (dirent* t = readdir(d)) {
-                    const long tid = std::atol(t->d_name);
-                    if (tid <= 0 || tid == self) continue;
-                    syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                }
-                closedir(d);
-            }
-            std::fprintf(stderr, "[hang] end of thread stacks\n");
+void hang_host_stacks() {
+    std::fprintf(stderr, "[hang] thread stacks follow\n");
+    if (DIR* d = opendir("/proc/self/task")) {
+        const long self = syscall(SYS_gettid);
+        while (dirent* t = readdir(d)) {
+            const long tid = std::atol(t->d_name);
+            if (tid <= 0 || tid == self) continue;
+            syscall(SYS_tgkill, getpid(), tid, SIGUSR2);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
-    }).detach();
+        closedir(d);
+    }
+    std::fprintf(stderr, "[hang] end of thread stacks\n");
 }
 __attribute__((constructor)) void crash_log_init() {
     static char stack[1 << 16];   // handle a stack overflow too
@@ -1359,6 +1374,8 @@ __attribute__((constructor)) void crash_log_init() {
     struct sigaction sa{};
     sa.sa_sigaction = crash_handler; sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
     sigaction(SIGSEGV, &sa, nullptr); sigaction(SIGBUS, &sa, nullptr); sigaction(SIGABRT, &sa, nullptr);
+    signal(SIGUSR2, hang_stack_handler);
+    g_hang_host_stacks = hang_host_stacks;
     hang_watchdog();
 }
 }

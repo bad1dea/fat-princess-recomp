@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "button_icons.h"
 #include "game_controls.h"
 #include "ai_route_policy.h"
 #include "osk_panel.h"
@@ -135,6 +136,13 @@ std::string default_player_name() {
 // psnr, so it only leaves a note for the menu thread.
 std::atomic<int> unseen_requests{0};
 std::atomic<bool> friends_stale{true};
+// Held around every walk of SDL's controller list: sdl2-compat frees and rebuilds the list in each SDL_NumJoysticks
+// call, and cellPad walks it on the game's thread.
+struct JoystickLock {
+    JoystickLock() { SDL_LockJoysticks(); }
+    ~JoystickLock() { SDL_UnlockJoysticks(); }
+};
+
 std::mutex push_mutex;
 std::string push_text;   // for the window title and the menu notice
 
@@ -262,7 +270,7 @@ void init_items() {
 #endif
     add("AUDIO", "trophy_sound", "TROPHY SOUND", Kind::Toggle, "ON");
     add("CONTROLS", "menu_button", "OPEN SETTINGS", Kind::Choice, "SELECT+START", {"SELECT+START", "SELECT", "L3", "R3"});
-    add("CONTROLS", "button_prompts", "BUTTON PROMPTS", Kind::Choice, "AUTO", {"AUTO", "PLAYSTATION", "XBOX", "NINTENDO"});
+    add("CONTROLS", "button_prompts", "BUTTON PROMPTS", Kind::Choice, "AUTO", {"AUTO", "PLAYSTATION", "XBOX", "NINTENDO", "KEYBOARD"});
 #ifdef FP_DEBUG_MENU
     add("TOOLS/SELFTEST", "test_scenario", "SCENARIO", Kind::Choice, "AI SOAK", {"AI SOAK", "CONTROL HANDOFF", "WATER SWEEP", "CLASS CHANGES"});
     add("TOOLS/SELFTEST", "test_duration", "DURATION (SECONDS)", Kind::Choice, "300", {"60", "120", "300", "900", "1800"});
@@ -861,7 +869,7 @@ extern "C" void fp_settings_startup() {
                              "FP_ACTION_AT", "FP_HOLD_AT", "FP_OSK_AUTO", "FP_TROPHY_OPEN", "FP_TROPHY_OPEN_AFTER", "FP_TROPHY_PREVIEW",
                              "FP_TROPHY_SELECT", "FP_FIND_AT_S", "FP_FIND_STR", "FP_FIND_EXACT", "FP_DUMP_MEM_DIR", "FP_DUMP_MEM_AT_S",
                              "FP_OVERLAY_DUMP", "FP_OVERLAY_DUMP_SEQ", "FP_PASS_DUMP_MAX", "FP_PASS_DUMP_EVERY", "FP_PASS_DUMP_AT",
-                             "FP_CFG_OVERRIDES", "FP_NP_AT_BOOT", "FP_NPINIT_DELAY_S", "FP_FLICKER_START_MS", "FP_FLICKER_CAPTURE_DIR",
+                             "FP_CFG_OVERRIDES", "FP_PATCH_DIR", "FP_NP_AT_BOOT", "FP_NPINIT_DELAY_S", "FP_FLICKER_START_MS", "FP_FLICKER_CAPTURE_DIR",
                              "FP_FRAME_RING", "FP_FRAME_RING_DIR", "FP_FRAME_RING_TRIGGER", "FP_TRACE_COMMANDS", "FP_COOP_TRACE",
                              "PAD_FILE", "PAD_FILE2", "PAD_FILE3", "PAD_FILE4", "PAD_STICK_FILE", "PAD_STICK", "RSX_ENGINE_SHADER_DUMP"})
         if (std::getenv(name)) { clear_env(name); ++ignored; }
@@ -1577,6 +1585,7 @@ std::string prompt_style() {
     if (fp_touch_controls_visible()) return "PLAYSTATION";
 #endif
     auto style=find("button_prompts")->value;
+    if(style=="KEYBOARD") return "PLAYSTATION";   // this menu names the keys itself when no pad is in use
 #if defined(__APPLE__) && TARGET_OS_IOS
     if(style=="AUTO") {
         const int family=fp_touch_controller_family();
@@ -1586,7 +1595,9 @@ std::string prompt_style() {
     }
 #endif
 #if SDL_VERSION_ATLEAST(2,0,14)
-    if(style=="AUTO") for(int i=0;i<SDL_NumJoysticks();++i) {
+    if(style=="AUTO") {
+        const JoystickLock lock;
+        for(int i=0;i<SDL_NumJoysticks();++i) {
         if(!SDL_IsGameController(i) || SDL_JoystickIsVirtual(i)) continue;
         const auto type=SDL_GameControllerTypeForIndex(i);
         if(type==SDL_CONTROLLER_TYPE_XBOX360 || type==SDL_CONTROLLER_TYPE_XBOXONE) return "XBOX";
@@ -1595,6 +1606,7 @@ std::string prompt_style() {
         if(type==SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT || type==SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type==SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) return "NINTENDO";
 #endif
         return "PLAYSTATION";
+        }
     }
 #endif
     return style=="AUTO"?"PLAYSTATION":style;
@@ -1734,6 +1746,49 @@ void settings_menu_toggle() {
     dirty = true;
     g_fp_pad_blocked = is_open ? 1 : 0;
     if (!is_open) save();
+}
+
+// The button pictures in the game's own text. AUTO follows the controllers that are connected; with none on a desktop
+// the player is on the keyboard, so the pictures are the bound keys.
+ButtonIcons settings_button_icons() {
+    init_items();
+    ButtonIcons icons;
+    std::string style = find("button_prompts")->value;
+#if defined(__APPLE__) && TARGET_OS_IOS
+    if (style == "KEYBOARD") style = "AUTO";
+#elif !defined(__ANDROID__) && !defined(__PROSPERO__)
+    if (style == "AUTO") {
+        bool pad = false;
+        const JoystickLock lock;
+        for (int i = 0; i < SDL_NumJoysticks() && !pad; ++i) {
+#if SDL_VERSION_ATLEAST(2,0,14)
+            if (SDL_JoystickIsVirtual(i)) continue;
+#endif
+            pad = SDL_IsGameController(i) == SDL_TRUE;
+        }
+        if (!pad) style = "KEYBOARD";
+    }
+#endif
+    if (style == "KEYBOARD") {
+        static const char* const keys[kIconCount] = {"key_cross", "key_circle", "key_square", "key_triangle", "key_l1", "key_r1", "key_l2",
+                                                     "key_r2", "key_l3", "key_r3", "key_up", "key_right", "key_down", "key_left"};
+        icons.style = IconStyle::Keyboard;
+        for (int i = 0; i < kIconCount; ++i) icons.labels[i] = key_icon_label(find(keys[i])->value);
+        return icons;
+    }
+    if (style == "AUTO") style = prompt_style();
+    if (style == "XBOX") {
+        icons.style = IconStyle::Xbox;
+        icons.labels = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "", "", "", ""};
+    } else if (style == "NINTENDO") {
+        bool swap = false;   // the same rule as format_prompts: positions or printed letters
+#ifdef SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS
+        swap = !SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE);
+#endif
+        icons.style = IconStyle::Nintendo;
+        icons.labels = {swap ? "B" : "A", swap ? "A" : "B", swap ? "Y" : "X", swap ? "X" : "Y", "L", "R", "ZL", "ZR", "LS", "RS", "", "", "", ""};
+    }
+    return icons;
 }
 
 int settings_key(const char* button) {
@@ -2007,7 +2062,10 @@ bool settings_menu_frame(std::string& panel) {
     // when one is actually attached; real pad input still overrides it below.
     static int previous_inputs=-1;
     int pads=0;
-    for(int i=0;i<SDL_NumJoysticks();++i) if(SDL_IsGameController(i) && !SDL_JoystickIsVirtual(i)) ++pads;
+    {
+        const JoystickLock lock;
+        for(int i=0;i<SDL_NumJoysticks();++i) if(SDL_IsGameController(i) && !SDL_JoystickIsVirtual(i)) ++pads;
+    }
     const int inputs=(fp_touch_keyboard_connected()?1:0) | (pads?2:0) | (fp_touch_controls_visible()?4:0) |
                      (fp_touch_controller_family()<<4);
     if(inputs!=previous_inputs) {controller_hints=!(inputs&1) || (inputs&2);previous_inputs=inputs;dirty=true;}

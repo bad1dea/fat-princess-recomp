@@ -4,10 +4,12 @@
 #include "settings.h"
 #include "trophy_icons.h"
 #include "menu_pages_generated.h"
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 #include <sys/stat.h>
@@ -251,7 +253,18 @@ extern "C" void fp_apply_script_patches() {
     const std::string cfg_overrides = cfg_env ? cfg_env : "";
     const char* menu_env = std::getenv("FP_NATIVE_MENU");   // 0 turns the native pages off (the F1 overlay stays)
     const bool native_menu = !(menu_env && menu_env[0] == '0');
-    const std::string key = "rules=" + std::to_string(kRulesVersion) + " timing=" + timing + " bindings=" + (bindings ? "1" : "0") + " name=" + raw_name + " online=" + online + " skipintro=" + (skip_intro ? "1" : "0") + " skiptitle=" + (skip_title ? "1" : "0") + " skiphowto=" + (since_howto ? "1" : "0") + " cfg=" + cfg_overrides + " menu=" + (native_menu ? std::to_string(std::strlen(kFpMenuPages) + std::strlen(kFpMenuScripts) + std::strlen(kFpMenuSymbols)) : std::string("0")) + "\n";
+    std::string key = "rules=" + std::to_string(kRulesVersion) + " timing=" + timing + " bindings=" + (bindings ? "1" : "0") + " name=" + raw_name + " online=" + online + " skipintro=" + (skip_intro ? "1" : "0") + " skiptitle=" + (skip_title ? "1" : "0") + " skiphowto=" + (since_howto ? "1" : "0") + " cfg=" + cfg_overrides + " menu=" + (native_menu ? std::to_string(std::strlen(kFpMenuPages) + std::strlen(kFpMenuScripts) + std::strlen(kFpMenuSymbols)) : std::string("0")) + "\n";
+    // FP_PATCH_DIR=<dir>: every file under it replaces the archive member of the same relative path (script experiments
+    // in dev builds; the tree holds game text, so it stays out of the repository).
+    std::vector<std::pair<std::string, std::string>> extra_items;
+    if (const char* extra_dir = std::getenv("FP_PATCH_DIR")) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(extra_dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->is_regular_file(ec)) extra_items.emplace_back(fs::relative(it->path(), extra_dir, ec).generic_string(), read_file(it->path().string()));
+        std::sort(extra_items.begin(), extra_items.end());
+        for (const auto& e : extra_items) key += "extra=" + e.first + ":" + std::to_string(std::hash<std::string>{}(e.second)) + "\n";
+    }
     struct stat st;
     if (stat(archive.c_str(), &st) != 0) return;
     if (stat(target.c_str(), &st) == 0 && read_file(keyfile) == key) return;
@@ -339,6 +352,11 @@ extern "C" void fp_apply_script_patches() {
         }
     }
     if (native_menu && apply_native_menu(archive, items)) std::fprintf(stderr, "[fp-menu] native PC settings pages added to the options menu\n");
+    for (const auto& e : extra_items) {
+        const auto same = std::find_if(items.begin(), items.end(), [&](const auto& i) { return i.first == e.first; });
+        if (same != items.end()) same->second = e.second; else items.push_back(e);
+        std::fprintf(stderr, "[fp-patch] FP_PATCH_DIR replaces %s\n", e.first.c_str());
+    }
     if (items.empty()) return;
 
     mkdir((dir + "/addons").c_str(), 0755);

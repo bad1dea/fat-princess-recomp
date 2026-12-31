@@ -122,6 +122,8 @@ void dim(std::vector<uint8_t>& rgba) {
 }
 }  // namespace
 
+void dxt5_block(const uint8_t* rgba, int stride, uint8_t out[16]) { encode_block(rgba, stride, out); }
+
 std::vector<std::pair<std::string, std::string>> trophy_icon_textures(const std::string& game_dir) {
     std::vector<std::pair<std::string, std::string>> out;
     const std::string path = game_dir + "/../TROPDIR/NPWR00737_00/TROPHY.TRP";

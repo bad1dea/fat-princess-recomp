@@ -1,0 +1,28 @@
+diff --git a/libs/input/cellPad.c b/libs/input/cellPad.c
+--- a/libs/input/cellPad.c
++++ b/libs/input/cellPad.c
+@@ -514,7 +514,7 @@
+ }
+ #endif
+ 
+-static void pad_poll_sdl2(void)
++static void pad_poll_sdl2_locked(void)
+ {
+ #ifdef __PROSPERO__
+     pad_poll_ps5();
+@@ -645,6 +645,15 @@
+     }
+ }
+ 
++/* Other threads list the controllers too (button prompts), and sdl2-compat frees and rebuilds its device list
++ * in every SDL_NumJoysticks call. */
++static void pad_poll_sdl2(void)
++{
++    SDL_LockJoysticks();
++    pad_poll_sdl2_locked();
++    SDL_UnlockJoysticks();
++}
++
+ static void pad_init_backend(void)
+ {
+     if (!s_sdl_inited) {
