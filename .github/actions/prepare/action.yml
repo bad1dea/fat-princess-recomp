@@ -89,6 +89,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-p2p-port.diff
         # The F1 menu and the statistics panel no longer read back write-combined memory (40 to 100 ms per update on Windows).
         git apply --whitespace=nowarn ../../patches/ps3recomp-overlay-upload.diff
+        # Windows: a guest thread that waits with short sleeps or yields sleeps after 200 us instead of spinning.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-windows-waits.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

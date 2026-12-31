@@ -1,0 +1,50 @@
+diff --git a/runtime/syscalls/sys_ppu_thread.c b/runtime/syscalls/sys_ppu_thread.c
+index 92f7632e..0ead774f 100644
+--- a/runtime/syscalls/sys_ppu_thread.c
++++ b/runtime/syscalls/sys_ppu_thread.c
+@@ -1120,7 +1120,17 @@ int64_t sys_ppu_thread_yield(ppu_context* ctx)
+       } }
+     (void)ctx;
+ #ifdef _WIN32
+-    SwitchToThread();
++    /* As below: after a run of back-to-back yields, sleep between them. The run is timed, as one yield costs far less
++     * than the shortest sleep Windows has (about half a millisecond). */
++    {
++        extern void ps3_host_sleep_us(uint64_t usec);
++        static __declspec(thread) unsigned long long run_start, last_us;
++        extern unsigned long long ps3_qpc_us(void);
++        const unsigned long long t = ps3_qpc_us();
++        if (!last_us || t - last_us > 100) run_start = t;
++        if (t - run_start > 200) { ps3_host_sleep_us(40); last_us = ps3_qpc_us(); }
++        else { last_us = t; SwitchToThread(); }
++    }
+ #else
+     /* A guest worker that yields in a loop to wait for work (PhysX's) kept a core spinning in sched_yield, which
+      * returns at once on Darwin. After a run of back-to-back yields, sleep a few microseconds between them. */
+diff --git a/runtime/syscalls/sys_timer.c b/runtime/syscalls/sys_timer.c
+index d406cd26..c35241d4 100644
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -291,6 +291,22 @@ int64_t sys_timer_usleep(ppu_context* ctx)
+         ensure_qpc_init();
+         LARGE_INTEGER qpc_start, qpc_now;
+         QueryPerformanceCounter(&qpc_start);
++        /* A guest thread that polls a flag with short sleeps for most of a frame kept a core busy the whole time. Only
++         * the first PS3_USLEEP_SPIN_US (default 200) of such a run are spun, so a short handoff stays quick; after that
++         * it sleeps on the high-resolution timer. More than 100 us of other work between two sleeps ends the run. */
++        {
++            static long spin_us = -1;
++            static __declspec(thread) int64_t run_start, last_end;
++            if (spin_us < 0) { const char* e = getenv("PS3_USLEEP_SPIN_US"); spin_us = e ? atol(e) : 200; if (spin_us < 0) spin_us = 0; }
++            if (!last_end || qpc_start.QuadPart - last_end > s_qpc_freq.QuadPart / 10000) run_start = qpc_start.QuadPart;
++            if (qpc_start.QuadPart - run_start >= (int64_t)spin_us * s_qpc_freq.QuadPart / 1000000) {
++                ps3_host_sleep_us(usec);
++                QueryPerformanceCounter(&qpc_now);
++                last_end = qpc_now.QuadPart;
++                return CELL_OK;
++            }
++            last_end = qpc_start.QuadPart + (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
++        }
+         const int64_t qpc_deadline = qpc_start.QuadPart +
+             (int64_t)((usec * (uint64_t)s_qpc_freq.QuadPart) / 1000000ULL);
+         do {

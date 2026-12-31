@@ -1021,6 +1021,9 @@ static int SDLCALL background_watch(void*, SDL_Event* e) {
 
 // The command walker holds at a flip until its completed image is presented.
 // Keep simulation/vblank signals independent of whether a new image is ready.
+#if defined(_WIN32)
+extern "C" void ps3_host_sleep_us(uint64_t usec);   // sys_timer.c: a high-resolution timer per thread
+#endif
 extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
 #if defined(__APPLE__) && TARGET_OS_IOS
     fp_ios_stall_register_thread(0,"host-main");
@@ -1094,7 +1097,15 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
             FPHostTiming poll_timing(1);
             const auto until = next - std::chrono::microseconds(150);
             const auto t = Clock::now();
-            if (poll_us > 0 && t < until) std::this_thread::sleep_for(std::min<Clock::duration>(std::chrono::microseconds(poll_us), until - t));
+            if (poll_us > 0 && t < until) {
+                const auto nap = std::min<Clock::duration>(std::chrono::microseconds(poll_us), until - t);
+#if defined(_WIN32)
+                // sleep_for rounds up to whole system ticks here, which put the vblank up to 2 ms late
+                ps3_host_sleep_us(std::max<long long>(1, std::chrono::duration_cast<std::chrono::microseconds>(nap).count()));
+#else
+                std::this_thread::sleep_for(nap);
+#endif
+            }
             else if (poll_us <= 0) std::this_thread::yield();
             if (Clock::now() < next && next - Clock::now() <= std::chrono::microseconds(150)) while (Clock::now() < next) {}
         }

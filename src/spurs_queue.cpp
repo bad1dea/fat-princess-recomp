@@ -97,6 +97,7 @@ void transfer(ppu_context* ctx, bool push) {
     static std::atomic_uint messages{0};
     static std::atomic_uint wait_messages{0};
     static const char* wait_env = std::getenv("FP_QUEUE_SPIN_US");
+    static const bool wait_trace = std::getenv("SPURS_QUEUE_WAIT_TRACE") != nullptr;   // once: a lookup per poll was half of this thread's time on Windows
     static const long spin_us = wait_env ? std::atol(wait_env) : 1000;
     const auto wait_start = std::chrono::steady_clock::now();
     bool waited = false;
@@ -138,7 +139,7 @@ void transfer(ppu_context* ctx, bool push) {
             return;
         }
         spu_lockline_unlock();
-        if (block && std::getenv("SPURS_QUEUE_WAIT_TRACE") && wait_messages.fetch_add(1) < 32) {
+        if (block && wait_trace && wait_messages.fetch_add(1) < 32) {
             const uint32_t port = read32(q + 0x18);
             const uint32_t event_queue = read32(q + 0x74);
             std::fprintf(stderr,
