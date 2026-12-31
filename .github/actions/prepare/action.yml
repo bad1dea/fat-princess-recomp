@@ -85,6 +85,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-icons-freeze.diff
         # Reading the controllers and listing them for the button prompts happen on different threads.
         git apply --whitespace=nowarn ../../patches/ps3recomp-pad-lock.diff
+        # A second copy of the game on one machine takes the next free P2P port.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-p2p-port.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
