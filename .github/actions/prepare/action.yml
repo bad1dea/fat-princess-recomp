@@ -106,6 +106,8 @@ runs:
         rm -rf .fp-lift-src
         zstd -dq lift.tar.zst -o lift.tar && tar -xf lift.tar -C private/lift && rm lift.tar lift.tar.zst
         ls private/lift
+        # The stored lift marks atomic functions __restrict, and newer compilers then drop the reservation: an endless loop at start.
+        python3 tools/lift_restrict.py private/lift/game --unmark
         # A freeze fix newer than the stored lift: one thread at a time refills the physics memory pool.
         python3 tools/lift_patches.py private/lift/game --only poolrefill
         # Cheap guest-memory accessors in the lifted code's header (const globals instead of per-access calls).

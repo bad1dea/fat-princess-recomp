@@ -1,17 +1,40 @@
 #!/usr/bin/env python3
-"""Let the compiler keep guest registers in host registers. usage: lift_restrict.py <lift dir>   (idempotent)
+"""Let the compiler keep guest registers in host registers. usage: lift_restrict.py <lift dir> [--unmark]   (idempotent)
 
 Run after stack_fastpath.py and before lift_patches.py and lift_vm_cache.py. Two changes to the lifted PPU code:
   * the context parameter of every lifted function becomes __restrict. Functions that use a lwarx/stwcx. reservation
-    are left alone: with it, arm64 builds hung in the game's first atomic loop;
+    are left alone: the runtime reads the reservation through another pointer, so the compiler may drop the write that
+    makes it. arm64 builds and clang 22 on Windows then hung in the game's first atomic loop;
   * the inline memory accessors in ppu_recomp.h read vm_base through an accessor and use volatile accesses in place of
     __atomic builtins (same single aligned load or store, but they optimise better).
+--unmark only takes __restrict off the reservation functions of a lift that was made before they were left alone.
 """
 import re
 import sys
 from pathlib import Path
 
 lift = Path(sys.argv[1]).resolve()
+RESERVATION = re.compile(r'reserv|lwarx|ldarx|stwcx|stdcx')
+
+if '--unmark' in sys.argv:
+    MARKED = re.compile(r'^((?:extern "C" )?void func_\w+\(ppu_context\* )__restrict (ctx\) \{\n)(.*?)^\}', re.M | re.S)
+    count = 0
+
+    def unmark(m):
+        global count
+        if not RESERVATION.search(m[3]):
+            return m[0]
+        count += 1
+        return m[0].replace('__restrict ', '', 1)
+
+    for path in sorted(lift.glob('ppu_recomp_*.cpp')):
+        src = path.read_text()
+        out = MARKED.sub(unmark, src)
+        if out != src:
+            path.write_text(out)
+    print(f'lift_restrict: __restrict taken off {count} functions with reservations')
+    sys.exit()
+
 header = lift / 'ppu_recomp.h'
 text = header.read_text()
 
@@ -69,7 +92,6 @@ static inline int vm_inl_ok(uint32_t ea, uint32_t n)
     header.write_text(text)
 
 FUNC = re.compile(r'^void (func_\w+)\(ppu_context\* ctx\) \{\n(.*?)^\}', re.M | re.S)
-RESERVATION = re.compile(r'reserv|lwarx|ldarx|stwcx|stdcx')
 done = kept = 0
 
 
