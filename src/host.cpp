@@ -10,6 +10,7 @@ extern "C" void fp_prof_frame(double ms);
 #include <thread>
 #include <vector>
 #include <SDL2/SDL.h>
+#include "steady_pace.h"
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -452,6 +453,9 @@ static void (*g_hang_host_stacks)() = nullptr;     // host thread stacks, where 
         }
     }).detach();
 }
+#if defined(_WIN32)
+extern "C" void ps3_host_sleep_us(uint64_t usec);   // sys_timer.c: a high-resolution timer per thread
+#endif
 extern "C" void fp_backend_present(void) {
     FPPresentTimingPause fifo_scope;
     g_hang_presents.fetch_add(1, std::memory_order_relaxed);
@@ -575,6 +579,26 @@ extern "C" void fp_backend_present(void) {
         while(Clock::now()<target) {}
     }
     paced:
+#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__PROSPERO__))
+    {
+        // Even frames for the 30 FPS lock (steady_pace.h). FP_STEADY=0 turns it off.
+        static const bool steady=!(std::getenv("FP_STEADY") && std::atoi(std::getenv("FP_STEADY"))==0) && !std::getenv("FP_PRESENT_LEAD_MS");
+        static SteadyPace pace;
+        if(just_resumed) pace.reset();
+        if(steady && flip && flip!=last_flip && fp::settings_interp()<=1 && fp::settings_frame_lock()==30.f) {
+            const double ready_ms=std::chrono::duration<double,std::milli>(ready-epoch).count();
+            const auto show=epoch+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double,std::milli>(pace.next(ready_ms,1000./30.)));
+#if defined(_WIN32)
+            const auto spin=std::chrono::microseconds(700);   // the shortest timed sleep overshoots by up to about half a millisecond
+            const auto nap=std::chrono::duration_cast<std::chrono::microseconds>(show-spin-Clock::now()).count();
+            if(nap>0) ps3_host_sleep_us((uint64_t)nap);
+#else
+            std::this_thread::sleep_until(show-std::chrono::microseconds(150));
+#endif
+            while(Clock::now()<show) {}
+        }
+    }
+#endif
     const double pacing_ms=std::chrono::duration<double,std::milli>(Clock::now()-ready).count();
     // FP_DUMP_MEM_AT_S=t1,t2,... with FP_DUMP_MEM_DIR=dir: write the guest heap (0x40000000 to 0x50000000) at those times.
     {
@@ -1021,12 +1045,14 @@ static int SDLCALL background_watch(void*, SDL_Event* e) {
 
 // The command walker holds at a flip until its completed image is presented.
 // Keep simulation/vblank signals independent of whether a new image is ready.
-#if defined(_WIN32)
-extern "C" void ps3_host_sleep_us(uint64_t usec);   // sys_timer.c: a high-resolution timer per thread
-#endif
 extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
 #if defined(__APPLE__) && TARGET_OS_IOS
     fp_ios_stall_register_thread(0,"host-main");
+#endif
+#if defined(_WIN32)
+    // This thread shows the frames and sleeps most of the time. With as many busy game threads as cores it woke late.
+    // FP_PRESENT_PRIORITY=0 leaves it at normal.
+    if (const char* e = std::getenv("FP_PRESENT_PRIORITY"); !e || std::atoi(e)) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 #endif
     using Clock = std::chrono::steady_clock;
     const char* title = std::getenv("PS3_TITLE");
