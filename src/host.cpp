@@ -1067,9 +1067,13 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
     static const double forced_hz = std::getenv("FP_VBLANK_HZ") ? std::atof(std::getenv("FP_VBLANK_HZ")) : 0.0;
     auto tick = std::chrono::nanoseconds(16666667);
     double tick_hz = 60.0;
-    // Default polls every 500 us; FP_FRAME_POLL_US=0 yields instead.
+    // Default polls every 500 us (iOS: 2000, each wake-up costs power); FP_FRAME_POLL_US=0 yields instead.
     static const char* poll_env = std::getenv("FP_FRAME_POLL_US");
+#if defined(__APPLE__) && TARGET_OS_IOS
+    const long poll_us = poll_env ? std::atol(poll_env) : 2000;
+#else
     const long poll_us = poll_env ? std::atol(poll_env) : 500;
+#endif
 #if defined(__APPLE__) && TARGET_OS_IOS
     unsigned native_resume=fp_ios_resume_generation();
 #endif
@@ -1091,7 +1095,19 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
 #endif
         // UIKit notifications and SDL lifecycle events must be processed BEFORE
         // walking commands or asking Vulkan to acquire a window image.
+#if defined(__APPLE__) && TARGET_OS_IOS
+        // This loop turns about 1550 times a second, and asking UIKit for events each time took 8% of a core on an iPhone.
+        // FP_PUMP_US sets how often it asks; the game itself reads its controller once per frame.
+        static const long pump_us=[] {const char*e=std::getenv("FP_PUMP_US");return e?std::atol(e):4000;}();
+        static Clock::time_point next_pump{};
+        if(const auto pump_now=Clock::now();pump_now>=next_pump) {
+            next_pump=pump_now+std::chrono::microseconds(pump_us);
+            if (fp_backend_pump_messages() != 0) std::exit(0);
+        }
+        if (fp::settings_quit_requested()) std::exit(0);
+#else
         if (fp_backend_pump_messages() != 0 || fp::settings_quit_requested()) std::exit(0);
+#endif
         auto inactive=[] {
 #if defined(__APPLE__) && TARGET_OS_IOS
             return g_backgrounded.load() || !fp_ios_is_active();

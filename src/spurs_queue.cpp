@@ -6,6 +6,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 
 extern "C" void ps3_hle_register_ctx(uint32_t, const char*, void (*)(ppu_context*));
 extern "C" void spu_lockline_lock(void);
@@ -98,7 +101,12 @@ void transfer(ppu_context* ctx, bool push) {
     static std::atomic_uint wait_messages{0};
     static const char* wait_env = std::getenv("FP_QUEUE_SPIN_US");
     static const bool wait_trace = std::getenv("SPURS_QUEUE_WAIT_TRACE") != nullptr;   // once: a lookup per poll was half of this thread's time on Windows
-    static const long spin_us = wait_env ? std::atol(wait_env) : 1000;
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
+    constexpr long spin_default = 50;     // phones: a spinning wait is heat and battery
+#else
+    constexpr long spin_default = 1000;
+#endif
+    static const long spin_us = wait_env ? std::atol(wait_env) : spin_default;
     const auto wait_start = std::chrono::steady_clock::now();
     bool waited = false;
     for (;;) {
@@ -150,7 +158,7 @@ void transfer(ppu_context* ctx, bool push) {
         if (!block) { ctx->gpr[3] = busy; return; }
         waited = true;
         // A 1 ms sleep per poll adds a millisecond to every queue handoff with an SPU job.
-        // FP_QUEUE_SPIN_US spins that long before falling back to short sleeps (0 = old 1 ms, default 1000).
+        // FP_QUEUE_SPIN_US spins that long before falling back to short sleeps (0 = old 1 ms, default 1000, phones 50).
         if (spin_us <= 0) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
         if (std::chrono::steady_clock::now() - wait_start < std::chrono::microseconds(spin_us))
             std::this_thread::yield();

@@ -93,6 +93,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-windows-waits.diff
         # Windows sound: more buffer when the output keeps running dry, reopen when the output device changes, any output format.
         git apply --whitespace=nowarn ../../patches/ps3recomp-windows-audio.diff
+        # Phones: each SPU worker keeps its local store, and FP_PPU_QOS / FP_SPU_QOS=utility let game threads use the efficiency cores.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-mobile-power.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

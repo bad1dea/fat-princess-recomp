@@ -1,0 +1,70 @@
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -535,6 +535,27 @@
+     ts_unlock();
+ }
+ 
++/* Each SPU task needs a cleared 256 KB local store. Taking it from the allocator and giving it back every time made the
++ * system drop and re-fault its pages on every task (madvise); each pool worker now keeps one and clears it. */
++#ifndef _WIN32
++static int spu_pool_enabled(void);
++static _Thread_local uint8_t* t_ls_kept;
++static uint8_t* spu_ls_take(void)
++{
++    uint8_t* p = t_ls_kept;
++    if (!p) return (uint8_t*)calloc(1, SPU_LS_SIZE);
++    t_ls_kept = NULL;
++    memset(p, 0, SPU_LS_SIZE);
++    return p;
++}
++static void spu_ls_give(uint8_t* p)
++{
++    if (p && !t_ls_kept && spu_pool_enabled()) t_ls_kept = p; else free(p);
++}
++#else
++static uint8_t* spu_ls_take(void) { return (uint8_t*)calloc(1, SPU_LS_SIZE); }
++static void spu_ls_give(uint8_t* p) { free(p); }
++#endif
+ static void spu_async_run_inner(spu_async_job* j);
+ static void spu_async_run(spu_async_job* j)
+ {
+@@ -575,7 +596,7 @@
+                     j->taskset_ea, j->taskid, j->image_id,
+                     ts_slot->loaded ? "REUSE (state retained)" : "first load"); fflush(stderr); }
+     } else {
+-        ls = (uint8_t*)calloc(1, SPU_LS_SIZE);
++        ls = spu_ls_take();
+     }
+     if (ls) {
+         uint32_t entry = 0;
+@@ -900,7 +921,7 @@
+         }
+         /* Persistent LS is retained in its taskset slot for the next task; a
+          * per-dispatch LS is freed. */
+-        if (!ts_slot) free(ls);
++        if (!ts_slot) spu_ls_give(ls);
+     }
+     if (ts_slot) {
+ #ifdef _WIN32
+@@ -1639,7 +1660,9 @@
+     pthread_attr_init(&attr);
+ #if defined(__APPLE__)
+     /* iOS schedules a thread without a QoS class like background work, often on an efficiency core. */
+-    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
++    /* FP_SPU_QOS=utility lets the workers run on the efficiency cores. */
++    { const char* q = getenv("FP_SPU_QOS");
++      pthread_attr_set_qos_class_np(&attr, (q && q[0] == 'u') ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED, 0); }
+ #endif
+     int prc = EINVAL;
+     if (pthread_attr_setstacksize(&attr, 256u << 20) == 0)
+--- a/runtime/syscalls/sys_ppu_thread.c
++++ b/runtime/syscalls/sys_ppu_thread.c
+@@ -511,7 +511,7 @@
+          * performance core and the guest tick ran on an efficiency one (tick-to-queue spikes of 25-37 ms in big
+          * fights). FP_PPU_QOS=initiated restores the old class. */
+         { const char* q = getenv("FP_PPU_QOS");
+-          pthread_attr_set_qos_class_np(&attr, (q && q[0] == 'i') ? QOS_CLASS_USER_INITIATED : QOS_CLASS_USER_INTERACTIVE, 0); }
++          pthread_attr_set_qos_class_np(&attr, (q && q[0] == 'u') ? QOS_CLASS_UTILITY : (q && q[0] == 'i') ? QOS_CLASS_USER_INITIATED : QOS_CLASS_USER_INTERACTIVE, 0); }
+ #endif
+         if (pthread_attr_setstacksize(&attr, PPU_HOST_STACK_BYTES) == 0) {
+             rc = pthread_create(&t->host_thread, &attr, ppu_host_thread_proc, t);
