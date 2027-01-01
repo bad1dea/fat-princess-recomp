@@ -1,0 +1,102 @@
+--- a/runtime/ppu/ppu_fs.cpp
++++ b/runtime/ppu/ppu_fs.cpp
+@@ -197,6 +197,47 @@
+     return -1;
+ }
+ 
++/* A game that opens, reads and closes one archive for every resource in it (Fat Princess: about 2600 times while a menu
++ * or map loads) paid for the path lookup, the encrypted-file check, three system calls, a stdio buffer and a log line each
++ * time, inside one picture. A file that was only read stays open for two seconds after its close, and the next open of
++ * the same path in the same mode takes it back (this game opens its archive read-write and never writes it). Creating,
++ * truncating or writing any file drops them all. FP_FS_KEEP=0 turns it off. */
++#include <mutex>
++#include <chrono>
++struct FsKept { FILE* f; uint32_t flags; char path[192]; std::chrono::steady_clock::time_point at; };
++static FsKept g_kept[4];
++static std::mutex g_kept_mutex;
++static bool g_fd_keep[FS_MAX];      /* opened through cellFsOpen, path short enough to compare, not written */
++static uint32_t g_fd_flags[FS_MAX];
++static bool fs_keep_enabled() { static const bool on = [] { const char* e = getenv("FP_FS_KEEP"); return !e || *e != '0'; }(); return on; }
++/* The kept handle for `path` at offset 0, or null. Also closes what has been kept too long; null drops everything. */
++static FILE* fs_kept_take(const char* path, uint32_t flags)
++{
++    std::lock_guard<std::mutex> hold(g_kept_mutex);
++    const auto now = std::chrono::steady_clock::now();
++    FILE* found = nullptr;
++    for (auto& k : g_kept) {
++        if (!k.f) continue;
++        const bool fresh = path && now - k.at < std::chrono::seconds(2);
++        if (fresh && !found && k.flags == flags && !strcmp(k.path, path)) { found = k.f; k.f = nullptr; }
++        else if (!fresh) { fclose(k.f); k.f = nullptr; }
++    }
++    if (found) { clearerr(found); if (fseek(found, 0, SEEK_SET)) { fclose(found); found = nullptr; } }
++    return found;
++}
++static void fs_kept_give(FILE* f, const char* path, uint32_t flags)
++{
++    std::lock_guard<std::mutex> hold(g_kept_mutex);
++    FsKept* slot = &g_kept[0];
++    for (auto& k : g_kept) {
++        if (!k.f) { slot = &k; break; }
++        if (k.at < slot->at) slot = &k;
++    }
++    if (slot->f) fclose(slot->f);
++    slot->f = f; slot->flags = flags; slot->at = std::chrono::steady_clock::now();
++    snprintf(slot->path, sizeof slot->path, "%s", path);
++}
++
+ /* ---- handlers ---- */
+ static void cellFsOpen(ppu_context* ctx)
+ {
+@@ -204,6 +245,18 @@
+     guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
+     uint32_t flags  = (uint32_t)ctx->gpr[4];
+     uint32_t fd_ptr = (uint32_t)ctx->gpr[5];
++    const bool reads = (flags & 0x3) != CELL_FS_O_WRONLY && !(flags & (CELL_FS_O_CREAT | CELL_FS_O_TRUNC | CELL_FS_O_APPEND));
++    const bool keep = fs_keep_enabled() && reads && strlen(gpath) < sizeof g_fd_path[0];
++    if (FILE* kept = fs_kept_take(reads ? gpath : nullptr, flags)) {
++        const int fd = fd_alloc_file(kept);
++        if (fd < 0) { fclose(kept); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
++        g_fd_keep[fd] = true; g_fd_flags[fd] = flags;
++        g_fd_usm[fd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
++        snprintf(g_fd_path[fd], sizeof g_fd_path[fd], "%s", gpath);
++        if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
++        ctx->gpr[3] = CELL_OK;
++        return;
++    }
+     host_path(hpath, sizeof hpath, gpath);
+ 
+     /* NPDRM: see the note in sys_fs.c -- an EDAT is decrypted once into a cache
+@@ -254,6 +307,7 @@
+     }
+     int fd = fd_alloc_file(f);
+     if (fd < 0) { fclose(f); ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
++    g_fd_keep[fd] = keep; g_fd_flags[fd] = flags;
+     if (fd_ptr) vm_write32(fd_ptr, (uint32_t)fd);
+     g_fd_usm[fd] = (strstr(gpath, ".usm") != nullptr) ? 1 : 0;
+     /* FS_CALLER=1: name the guest function that opened each file. A title whose
+@@ -375,7 +429,14 @@
+         fprintf(stderr, "[fs] close fd=%d  (by %s)\n", fd, w); }
+     if (fd >= 0 && fd < FS_MAX && g_files[fd]) {
+         if (g_fd_usm[fd] && getenv("PS3_FSLOG_READS")) fprintf(stderr, "[USMRD] CLOSE usm fd=%d\n", fd);
+-        fclose(g_files[fd]); g_files[fd] = nullptr; g_fd_usm[fd] = 0;
++        FILE* f = g_files[fd];
++        const bool keep = g_fd_keep[fd];
++        const uint32_t flags = g_fd_flags[fd];   /* all read before the slot is free for another thread */
++        char path[sizeof g_fd_path[0]];
++        if (keep) memcpy(path, g_fd_path[fd], sizeof path);
++        g_fd_keep[fd] = false; g_fd_usm[fd] = 0; g_files[fd] = nullptr;
++        if (keep) fs_kept_give(f, path, flags);
++        else { fclose(f); fs_kept_take(nullptr, 0); }   /* what it wrote must be seen by the next reader */
+     }
+     ctx->gpr[3] = CELL_OK;
+ }
+@@ -522,6 +583,8 @@
+     uint32_t nwr_ptr = (uint32_t)ctx->gpr[6];
+     if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
+     fs_prefault(buf, nbytes);   /* kernel READS the buffer; same reserved-page trap */
++    g_fd_keep[fd] = false;
++    fs_kept_take(nullptr, 0);
+     size_t n = fwrite(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);
+     /* DIAGNOSTIC (PS3_FSLOG_BT=1): dump the guest back-chain when the game logs the
+      * render-config failure, to locate setScreenRenderTargetInternal & the config obj. */
