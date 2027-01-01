@@ -91,6 +91,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-overlay-upload.diff
         # Windows: a guest thread that waits with short sleeps or yields sleeps after 200 us instead of spinning.
         git apply --whitespace=nowarn ../../patches/ps3recomp-windows-waits.diff
+        # Windows sound: more buffer when the output keeps running dry, reopen when the output device changes, any output format.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-windows-audio.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

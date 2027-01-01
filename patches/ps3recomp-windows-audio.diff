@@ -1,0 +1,177 @@
+diff --git a/libs/audio/cellAudio.c b/libs/audio/cellAudio.c
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -405,6 +405,23 @@
+ static IAudioRenderClient*  s_wasapi_render = NULL;
+ static HANDLE               s_wasapi_event  = NULL;
+ static UINT32               s_wasapi_buf_frames = 0;
++static unsigned long long   g_audio_starved;      /* submits that found the device buffer already empty: an audible gap */
++static int                  s_wasapi_ms = 20;     /* buffer asked for; grows when the device keeps running dry */
++static int                  s_wasapi_filled;      /* the open device has been given sound at least once */
++static volatile LONG        s_wasapi_reroute;     /* Windows' default output changed: reopen on the new one */
++
++/* Told by Windows when the default output changes (headset plugged in, screen with speakers switched off). Without it
++ * the game stayed on the old device, or silent for good once that device was gone. */
++static HRESULT STDMETHODCALLTYPE nc_query(IMMNotificationClient* t, REFIID id, void** o) { (void)id; *o = t; return S_OK; }
++static ULONG   STDMETHODCALLTYPE nc_ref(IMMNotificationClient* t) { (void)t; return 1; }
++static HRESULT STDMETHODCALLTYPE nc_state(IMMNotificationClient* t, LPCWSTR d, DWORD s) { (void)t; (void)d; (void)s; return S_OK; }
++static HRESULT STDMETHODCALLTYPE nc_dev(IMMNotificationClient* t, LPCWSTR d) { (void)t; (void)d; return S_OK; }
++static HRESULT STDMETHODCALLTYPE nc_default(IMMNotificationClient* t, EDataFlow f, ERole role, LPCWSTR d)
++{ (void)t; (void)d; if (f == eRender && role == eConsole) InterlockedExchange(&s_wasapi_reroute, 1); return S_OK; }
++static HRESULT STDMETHODCALLTYPE nc_prop(IMMNotificationClient* t, LPCWSTR d, const PROPERTYKEY k) { (void)t; (void)d; (void)k; return S_OK; }
++static IMMNotificationClientVtbl s_nc_vtbl = { nc_query, nc_ref, nc_ref, nc_state, nc_dev, nc_dev, nc_default, nc_prop };
++static IMMNotificationClient     s_nc = { &s_nc_vtbl };
++static IMMDeviceEnumerator*      s_nc_enum;       /* kept for as long as the process runs */
+ 
+ static int audio_backend_init(void)
+ {
+@@ -424,6 +441,11 @@
+         return -1;
+     }
+ 
++    if (!s_nc_enum && SUCCEEDED(enumerator->lpVtbl->RegisterEndpointNotificationCallback(enumerator, &s_nc))) {
++        s_nc_enum = enumerator;
++        enumerator->lpVtbl->AddRef(enumerator);
++    }
++
+     IMMDevice* device = NULL;
+     hr = enumerator->lpVtbl->GetDefaultAudioEndpoint(enumerator, eRender,
+                                                       eConsole, &device);
+@@ -450,14 +472,19 @@
+     wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
+     wfx.cbSize          = 0;
+ 
+-    /* Request event-driven mode with a ~20ms buffer */
+-    REFERENCE_TIME buf_duration = 200000; /* 20ms in 100ns units */
++    /* Event-driven mode. 20 ms to start with: two of Windows' 10 ms periods (audio_backend_recover raises it).
++     * FP_AUDIO_BUF_MS pins it. */
++    { const char* e = getenv("FP_AUDIO_BUF_MS"); const int v = e ? atoi(e) : 0; if (v >= 10 && v <= 200) s_wasapi_ms = v; }
++    REFERENCE_TIME buf_duration = (REFERENCE_TIME)s_wasapi_ms * 10000; /* 100ns units */
+     s_wasapi_event = CreateEventW(NULL, FALSE, FALSE, NULL);
++    /* AUTOCONVERTPCM | SRC_DEFAULT_QUALITY: let Windows convert. Shared mode otherwise takes only the output's own
++     * format, so a device set to 44.1 kHz or to surround could not be opened and the game had no sound. */
++    const DWORD convert = 0x80000000u | 0x08000000u;
+ 
+     hr = s_wasapi_client->lpVtbl->Initialize(
+         s_wasapi_client,
+         AUDCLNT_SHAREMODE_SHARED,
+-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
++        AUDCLNT_STREAMFLAGS_EVENTCALLBACK | convert,
+         buf_duration, 0, &wfx, NULL);
+ 
+     if (FAILED(hr)) {
+@@ -465,7 +492,7 @@
+         hr = s_wasapi_client->lpVtbl->Initialize(
+             s_wasapi_client,
+             AUDCLNT_SHAREMODE_SHARED,
+-            0, buf_duration, 0, &wfx, NULL);
++            convert, buf_duration, 0, &wfx, NULL);
+         if (FAILED(hr)) {
+             printf("[cellAudio] WASAPI Initialize failed: 0x%08lX\n", hr);
+             s_wasapi_client->lpVtbl->Release(s_wasapi_client);
+@@ -488,9 +515,11 @@
+         printf("[cellAudio] Failed to get render client: 0x%08lX\n", hr);
+         s_wasapi_client->lpVtbl->Release(s_wasapi_client);
+         s_wasapi_client = NULL;
++        if (s_wasapi_event) { CloseHandle(s_wasapi_event); s_wasapi_event = NULL; }
+         return -1;
+     }
+ 
++    s_wasapi_filled = 0;
+     s_wasapi_client->lpVtbl->Start(s_wasapi_client);
+     return 0;
+ }
+@@ -521,6 +550,9 @@
+     UINT32 padding = 0;
+     s_wasapi_client->lpVtbl->GetCurrentPadding(s_wasapi_client, &padding);
+ 
++    if (padding == 0 && s_wasapi_filled) g_audio_starved++;
++    s_wasapi_filled = 1;
++
+     UINT32 available = s_wasapi_buf_frames - padding;
+     if (num_samples > available) {
+         g_audio_dropped += num_samples - available;
+@@ -552,6 +584,38 @@
+     return (int)(s_wasapi_buf_frames - padding);
+ }
+ 
++/* Mixer thread only. Reopens the output when the default device changed, or when there is none (gone, or never
++ * opened): after 2 s, then 4, up to every 30. */
++static void audio_backend_recover(int lost)
++{
++    static ULONGLONG next; static unsigned tries;
++    const ULONGLONG now = GetTickCount64();
++    /* Some outputs take two periods at once every second or so, and whole blocks fill only 832 to 1024 of the 1056
++     * frames, so the buffer ran dry and the sound broke up with the PC idle. Three times in a minute: 10 ms more, up to
++     * 50 ms. Outputs that never do it keep the short delay. */
++    static ULONGLONG dry_t0; static unsigned long long dry0;
++    if (!dry_t0 || now - dry_t0 > 60000) { dry_t0 = now; dry0 = g_audio_starved; }
++    if (!lost && g_audio_starved - dry0 >= 3 && s_wasapi_ms < 50 && !getenv("FP_AUDIO_BUF_MS")) {
++        s_wasapi_ms += 10; dry_t0 = 0;
++        audio_backend_shutdown();
++        const int ok = audio_backend_init() == 0;
++        fprintf(stderr, "[audio-adapt] output ran dry, buffer now %d ms (%u frames): %s%c", s_wasapi_ms,
++                (unsigned)s_wasapi_buf_frames, ok ? "ok" : "failed", 10);
++        return;
++    }
++    const int moved = InterlockedExchange(&s_wasapi_reroute, 0) != 0;
++    if (!lost) { tries = 0; next = 0; }
++    if (!moved) {
++        if (!lost) return;
++        if (!next) next = now + 2000;
++        if (now < next) return;
++    }
++    audio_backend_shutdown();
++    const int ok = audio_backend_init() == 0;
++    if (!ok) { if (tries < 15) tries++; next = now + 2000ull * tries; }
++    fprintf(stderr, "[audio-recover] %s: %s%c", moved ? "default output changed" : "output lost", ok ? "reopened" : "no output yet", 10);
++}
++
+ /* Block until the device has consumed some of its buffer. */
+ static void audio_backend_wait(void)
+ {
+@@ -940,6 +1004,7 @@
+     fprintf(stderr, "[audio-boost] %s thread priority raised (%s): %s\n", what, want_rt ? "real-time" : "nice",
+             rc == 0 ? "yes" : SDL_GetError());
+ #else
++    /* Windows: not raised. No gain in the sound. */
+     (void)what;
+ #endif
+ }
+@@ -1182,10 +1247,20 @@
+      * dropped the surplus: 20% of the audio thrown away, and a guest mixer
+      * (GH3's FMOD) that could not keep ahead of the read index played gaps.
+      * With no device, pace on the performance counter instead. */
++    /* Normal priority on purpose. Time-critical doubled the late frames on two cores and the sound was no better.
++     * FP_AUDIO_BOOST=1 raises it. */
++    { const char* e = getenv("FP_AUDIO_BOOST");
++      if (e && e[0] == '1') SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); }
++#if AUDIO_BACKEND_WASAPI
++    CoInitializeEx(NULL, COINIT_MULTITHREADED);   /* this thread may reopen the output */
++#endif
+     LARGE_INTEGER qf, q0; QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0);
+     unsigned long long blocks = 0;
+     while (s_mix_thread_running) {
+         const int room = audio_backend_room();
++#if AUDIO_BACKEND_WASAPI
++        audio_backend_recover(room < 0);
++#endif
+         if (room >= 0 && room < CELL_AUDIO_BLOCK_SAMPLES) { audio_backend_wait(); continue; }
+         if (room < 0) {
+             LARGE_INTEGER now; QueryPerformanceCounter(&now);
+@@ -1223,12 +1298,12 @@
+             { int nz = 0; for (u32 i = 0; i < CELL_AUDIO_BLOCK_SAMPLES * 2; i++) if (s_mix_buffer[i] != 0.0f) { nz = 1; break; }
+               if (!nz) z++; }
+             if (now - t0 >= 5000) {
+-                fprintf(stderr, "[audio-rate] %.1f blocks/s (real time 187.5), silent %.1f%%, dropped %.0f frames/s, device buf %u%c",
++                fprintf(stderr, "[audio-rate] %.1f blocks/s (real time 187.5), silent %.1f%%, dropped %.0f frames/s, output ran empty %llu times so far, device buf %u%c",
+                         n * 1000.0 / (now - t0), n ? 100.0 * z / n : 0.0, (g_audio_dropped - d0) * 1000.0 / (now - t0),
+                 #if AUDIO_BACKEND_WASAPI
+-                        (unsigned)s_wasapi_buf_frames, 10);
++                        g_audio_starved, (unsigned)s_wasapi_buf_frames, 10);
+ #else
+-                        0u, 10);
++                        0ull, 0u, 10);
+ #endif
+                 n = z = 0; d0 = g_audio_dropped; t0 = now; } } }
+ 
