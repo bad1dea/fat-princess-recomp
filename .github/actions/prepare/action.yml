@@ -97,6 +97,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-mobile-power.diff
         # A file closed and opened again within two seconds keeps its handle (the archive is opened once per resource while loading).
         git apply --whitespace=nowarn ../../patches/ps3recomp-fs-keep.diff
+        # RSX_SCENE_SCALE: draw the 1080p scene at 720p on phones.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-scene-scale.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

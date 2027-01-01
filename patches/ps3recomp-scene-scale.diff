@@ -1,0 +1,28 @@
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -3223,9 +3223,24 @@
+     }
+     return s_res_scale;
+ }
++/* RSX_SCENE_SCALE=<0.5..1>: only the targets larger than the 720p display buffer. Fat Princess draws its scene, normals
++ * and interface at 1920x1080 and shrinks them into a 1280x720 picture in its last step; 0.6667 draws them at 1280x720
++ * and leaves that picture its full size. On top of RSX_RES_SCALE. */
++static float vk_scene_scale(void)
++{
++    static float sc;
++    if (sc == 0.0f) {
++        const char* e = getenv("RSX_SCENE_SCALE");
++        const float want = e ? (float)atof(e) : 1.0f;
++        sc = want >= 0.5f && want <= 1.0f ? want : 1.0f;
++        if (sc != 1.0f) VK_LOG("targets above 1280x720 are drawn at %.4f of their size\n", sc);
++    }
++    return sc;
++}
+ static void vk_eng_target_size(u32 w, u32 h, u32* iw, u32* ih)
+ {
+-    const float sc = (w >= 1280u && h >= 720u) ? vk_res_scale() : 1.0f;
++    float sc = (w >= 1280u && h >= 720u) ? vk_res_scale() : 1.0f;
++    if (w > 1280u && h > 720u) sc *= vk_scene_scale();
+     u32 a = (u32)((float)w * sc + 0.5f), b = (u32)((float)h * sc + 0.5f);
+     if (a > vk_max_dim() || b > vk_max_dim()) { a = w; b = h; }
+     *iw = a; *ih = b;
