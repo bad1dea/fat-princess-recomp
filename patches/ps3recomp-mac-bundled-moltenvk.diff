@@ -1,0 +1,23 @@
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -273,8 +273,9 @@
+ #ifdef _WIN32
+     static const char* names[] = { "vulkan-1.dll" };
+ #elif defined(__APPLE__)
+-    /* The Vulkan loader if installed, else MoltenVK directly (bundled in the app on iOS). */
+-    static const char* names[] = { "libvulkan.1.dylib", "libvulkan.dylib", "libMoltenVK.dylib",
++    /* MoltenVK shipped next to the program (lib/) first: a bundled loader would find no driver on a Mac without one installed.
++     * Then the Vulkan loader if installed, else MoltenVK directly (bundled in the app on iOS). */
++    static const char* names[] = { "@executable_path/lib/libMoltenVK.dylib", "libvulkan.1.dylib", "libvulkan.dylib", "libMoltenVK.dylib",
+                                    "@executable_path/Frameworks/MoltenVK.framework/MoltenVK",
+                                    "@executable_path/Frameworks/libMoltenVK.dylib",
+                                    "@executable_path/../Frameworks/libMoltenVK.dylib" };
+@@ -5298,7 +5299,7 @@
+             for (uint32_t i = 0; i < count; i++)
+                 if (!strcmp(props[i].extensionName, "VK_KHR_portability_enumeration")) portability = 1;
+     }
+-    if (s_vk.windowed && portability) {
++    if (portability) {
+         u32 n = 0;
+         for (; n < s_vk.inst_ext_count && n < 16; n++) apple_exts[n] = s_vk.inst_exts[n];
+         apple_exts[n++] = "VK_KHR_portability_enumeration";

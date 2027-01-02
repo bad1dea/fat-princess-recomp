@@ -40,7 +40,7 @@ jobs:
           "$RUNNER_TEMP/spu-native"
       - name: Configure
         run: |
-          cmake -S . -B build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DFP_BUILD_GAME=ON -DFP_X86_V3=OFF -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
+          cmake -S . -B build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DFP_BUILD_GAME=ON -DFP_X86_V3=${{ inputs.intel && 'ON' || 'OFF' }} -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
             -DFP_DEFAULT_SERVER="${{ secrets.FP_SERVER }}" -DFP_DEFAULT_JOIN_URL="${{ secrets.FP_JOIN_URL }}" -DFP_DEBUG_MENU=OFF -DFP_RELEASE_SECRET="${{ secrets.FP_BUILD_SECRET }}" \
             -DSPU_DIR="$PWD/private/lift/spu" -DFP_OVERLAY_DIR="$PWD/private/lift/overlays"
       - name: Build
@@ -77,7 +77,9 @@ jobs:
             codesign -f -s - out/lib/*.dylib out/fp_native
             otool -L out/fp_native out/lib/*.dylib
           fi
-          printf '%s\n' 'Needs the Vulkan loader and MoltenVK: brew install vulkan-loader molten-vk' \
+          need='Needs the Vulkan loader and MoltenVK: brew install vulkan-loader molten-vk'
+          if [ "${{ inputs.intel }}" = true ]; then need='For Intel Macs with macOS 15 or newer. Everything it needs is in lib/; keep that folder next to fp_native.'; fi
+          printf '%s\n' "$need" \
             'Run from your game folder (game/ and elf/retail-game-verified.elf next to it).' > out/README.txt
       - uses: ./.github/actions/seal
         if: success()

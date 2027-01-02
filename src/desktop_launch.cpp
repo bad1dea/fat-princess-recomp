@@ -190,6 +190,10 @@ extern "C" void fp_desktop_prepare(int* argc, char*** argv) {
         std::freopen("/dev/null", "w", stdout);
 #endif
     }
+#ifdef __APPLE__
+    // The Intel package carries its own MoltenVK; SDL's window only takes it from an explicit path.
+    if (const fs::path vk = program_dir() / "lib" / "libMoltenVK.dylib"; fs::exists(vk)) put("SDL_VULKAN_LIBRARY", vk.string());
+#endif
     put("PS3_VFS_ROOT", d + "/data");
     put("PS3_HDD0_ROOT", d + "/data/dev_hdd0");
     put("PS3_NET_SOCKETS", "1");
