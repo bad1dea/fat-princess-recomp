@@ -78,6 +78,7 @@ void pace_log(char kind) {
 
 extern "C" int rsx_vulkan_backend_init(uint32_t, uint32_t, const char*);
 extern "C" void rsx_vulkan_backend_present(void);
+extern "C" void rsx_vulkan_backend_set_render_scale(float scale, int fsr, float sharpness);
 extern "C" void rsx_vulkan_backend_dump_swapchain(const char* path);
 extern "C" int rsx_vulkan_backend_display_hz(void);
 extern "C" void fp_pad_inject(unsigned mask, unsigned hold_ms);
@@ -1107,6 +1108,18 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
         if (fp::settings_quit_requested()) std::exit(0);
 #else
         if (fp_backend_pump_messages() != 0 || fp::settings_quit_requested()) std::exit(0);
+#endif
+#ifdef FP_DEBUG_MENU
+        // FP_AB_SCALE=0.6667 draws at that scale in every other minute of the clock, to compare the power of the two in one run.
+        static const float ab_scale=[] {const char*e=std::getenv("FP_AB_SCALE");return e?(float)std::atof(e):0.f;}();
+        if (ab_scale>0.f) {
+            static int ab_side=-1;
+            if (const int side=(int)((std::time(nullptr)/60)&1); side!=ab_side) {
+                ab_side=side;
+                rsx_vulkan_backend_set_render_scale(side?1.f:ab_scale,0,0.25f);
+                std::fprintf(stderr,"[fp-ab] scale %.4f\n",side?1.f:ab_scale);
+            }
+        }
 #endif
         auto inactive=[] {
 #if defined(__APPLE__) && TARGET_OS_IOS

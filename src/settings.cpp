@@ -800,7 +800,11 @@ void export_environment() {
     set("PS3_NET_SOCKETS", "1");
     // The main thread's two per-frame poll loops (a worker hand-off waited with usleep(500) once a frame, and
     // func_002BDB20's flag wait with usleep(200) ~2.5 times a frame) re-check every 50 us instead.
+#if (defined(__APPLE__) && TARGET_OS_IOS) || defined(__ANDROID__)
+    // Phones keep the game's own 200 and 500 us: looking more often doubled the wake-ups and the pictures were as steady.
+#else
     set("PS3_USLEEP_POLL", "0030DAF0:50,002C2FAC:50");
+#endif
     if (Item* i = find("fps_cap")) if (i->value != "AUTO") set("FP_FPS_CAP", i->value == "UNLIMITED" ? "0" : i->value);
     set("FP_STATS", find("stats")->value!="OFF" ? "1" : "0");
     if (Item* i = find("vsync")) set("FP_PRESENT_MODE", i->value == "ON" ? "fifo" : i->value == "ADAPTIVE" ? "mailbox" : "immediate");
