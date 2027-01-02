@@ -211,7 +211,8 @@ if ($Clean -and (Test-Path $buildDir)) {
     Remove-Item -Recurse -Force $buildDir
 }
 $cfgArgs = @('--preset', $preset, ('-DCMAKE_BUILD_TYPE=' + $Config), ('-DPS3RECOMP_VULKAN_INCLUDE_DIR=' + $vkInclude))
-$cfgArgs += '-DFP_DEBUG_MENU=OFF'   # releases carry no DEBUG tab
+if ($env:FP_DEV_SECRET) { $cfgArgs += @('-DFP_DEBUG_MENU=ON', ('-DFP_DEV_SECRET=' + $env:FP_DEV_SECRET)) }
+else { $cfgArgs += '-DFP_DEBUG_MENU=OFF' }   # releases carry no DEBUG tab
 if ($env:FP_RELEASE_SECRET) { $cfgArgs += ('-DFP_RELEASE_SECRET=' + $env:FP_RELEASE_SECRET) }
 if ($env:FP_DEFAULT_SERVER) { $cfgArgs += ('-DFP_DEFAULT_SERVER=' + $env:FP_DEFAULT_SERVER) }
 if ($env:FP_DEFAULT_JOIN_URL) { $cfgArgs += ('-DFP_DEFAULT_JOIN_URL=' + $env:FP_DEFAULT_JOIN_URL) }

@@ -7,6 +7,10 @@ on:
         description: "Add fp_native.map (function addresses) to the sealed artifact, for reading a profile"
         type: boolean
         default: false
+      dev:
+        description: "Dev build: with the DEBUG tab and the test hooks, identifies to the server as a dev build (d-), for our own machines only"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["src/**", "CMakeLists.txt", "patches/**", "encrypted/**", ".github/**", "tools/windows/**"]
@@ -29,7 +33,8 @@ jobs:
         env:
           FP_DEFAULT_SERVER: ${{ secrets.FP_SERVER }}
           FP_DEFAULT_JOIN_URL: ${{ secrets.FP_JOIN_URL }}
-          FP_RELEASE_SECRET: ${{ secrets.FP_BUILD_SECRET }}
+          FP_RELEASE_SECRET: ${{ inputs.dev && '' || secrets.FP_BUILD_SECRET }}
+          FP_DEV_SECRET: ${{ inputs.dev && secrets.FP_DEV_SECRET || '' }}
         run: |
           $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
           if ('${{ inputs.map }}' -eq 'true') { $env:_LINK_ = "/MAP:$env:RUNNER_TEMP\fp_native.map" }
