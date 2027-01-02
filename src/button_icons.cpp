@@ -303,6 +303,7 @@ void button_icons_frame() {
     std::set<uint8_t*> fresh;
     { std::lock_guard<std::mutex> lock(seen_lock); fresh.swap(seen); }
     static unsigned tick = 0;
+    bool changed = false;
     if (tick++ % 15 == 0 || !painted) {
         const ButtonIcons now = settings_button_icons();
         if (!painted || !(now == current)) {
@@ -314,9 +315,12 @@ void button_icons_frame() {
             }
             static const char* const names[] = {"PlayStation", "Xbox", "Nintendo", "keyboard"};
             std::fprintf(stderr, "[fp-icons] button pictures: %s\n", names[int(now.style)]);
-            current = now; painted = true;
+            current = now; painted = changed = true;
         }
     }
+    // A font the game loads again shows up in `fresh`; otherwise a look every few frames is enough. Comparing every picture
+    // block of every font on every frame was 2% of the whole game's processor time.
+    if (!changed && fresh.empty() && tick % 8) return;
     for (auto& f : fonts()) {
         for (uint8_t* at : fresh) if (!f.places.count(at) && f.holds(at)) {
             f.places.insert(at);
