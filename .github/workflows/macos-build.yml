@@ -4,13 +4,18 @@ name: macOS build
 # step toward the iOS app. Lifted sources arrive encrypted; game data never does.
 on:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: "Build for Intel Macs, with the libraries it needs in the artifact"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["src/**", "CMakeLists.txt", "patches/**", "encrypted/**", ".github/**"]
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.intel && 'macos-15-intel' || 'macos-26' }}
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v5
@@ -28,6 +33,7 @@ jobs:
           lift-key: ${{ secrets.FP_LIFT_KEY }}
           lift-deploy-key: ${{ secrets.FP_LIFT_DEPLOY_KEY }}
       - name: Verify SPU NEON float ops
+        if: ${{ !inputs.intel }}
         run: |
           rt=third_party/ps3recomp/runtime
           cc -O2 -frounding-math -ffp-contract=off -Ithird_party/ps3recomp/include -I"$rt" "$rt/spu/tests/test_spu_float_neon.c" -lm -o "$RUNNER_TEMP/spu-native"
@@ -53,6 +59,10 @@ jobs:
         run: |
           exe=$(find build/mac -name fp_native -type f -perm -u+x | head -1)
           mkdir -p out && cp "$exe" out/fp_native && strip -S out/fp_native
+          if [ "${{ inputs.intel }}" = true ]; then
+            mkdir -p out/lib; for f in sdl2:libSDL2-2.0.0 vulkan-loader:libvulkan.1 molten-vk:libMoltenVK; do cp -L "$(brew --prefix ${f%%:*})/lib/${f##*:}.dylib" out/lib/; done
+            otool -L out/fp_native out/lib/*.dylib
+          fi
           printf '%s\n' 'Needs the Vulkan loader and MoltenVK: brew install vulkan-loader molten-vk' \
             'Run from your game folder (game/ and elf/retail-game-verified.elf next to it).' > out/README.txt
       - uses: ./.github/actions/seal
