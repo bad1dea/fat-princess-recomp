@@ -1,0 +1,52 @@
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -1267,6 +1267,7 @@
+ #endif
+ }
+ static volatile unsigned long long s_sig_at_us[128];
++static unsigned long long spu_task_cpu_us(void);
+ #if defined(__linux__) && defined(__x86_64__)
+ /* SPU_TASK_PROF=<file>: samples the instruction pointer of the busiest WAIT_SIGNAL task thread every 250 us of its
+  * CPU time and rewrites <file> every 5 s, one address per line relative to __executable_start. */
+@@ -1475,6 +1476,7 @@
+      * task runs on its own host thread. */
+     static _Thread_local unsigned long long s_wait_exit_ms;
+     unsigned long long t_enter_us = spu_task_stats_on() ? spu_task_us() : 0;
++    const unsigned long long t_enter_cpu = t_enter_us ? spu_task_cpu_us() : 0;
+     { extern unsigned long long ps3_ms_now(void);
+       unsigned long long _now = ps3_ms_now();
+       static int _n = 0; if (_n++ < 200 || (_n % 500) == 0)
+@@ -1560,7 +1562,7 @@
+       s_wait_exit_ms = ps3_ms_now(); }   /* stamp for the next entry's ran= */
+     if (spu_task_stats_on()) {
+         static _Thread_local unsigned long long t_report, t_resume, n, run_sum, run_max, wake_sum, wake_max, park_max, t_enter_prev;
+-        static _Thread_local unsigned long long over10, over20, cpu0;
++        static _Thread_local unsigned long long over10, over20, cpu0, t_resume_cpu;
+         const unsigned long long now = spu_task_us();
+         const unsigned long long sig = s_sig_at_us[taskId];
+         s_sig_at_us[taskId] = 0;
+@@ -1570,6 +1572,15 @@
+             const unsigned long long wake = sig && sig <= now ? now - sig : 0;
+             n++; run_sum += run; wake_sum += wake;
+             if (run > run_max) run_max = run;
++#if defined(__linux__) && defined(__x86_64__)
++            {   /* SPU_TASK_PROF_SLOW=1: only the samples of slow rounds are kept */
++                static _Thread_local unsigned t_keep;
++                if (PS3_ENV_ONCE("SPU_TASK_PROF_SLOW") && n * 1e6 / (double)(now - t_report + 1) > 20) { if (run > 12000) t_keep = s_prof_n; else s_prof_n = t_keep; }
++            }
++#endif
++            if (run > 12000)   /* a late mix: 43 ms of silence once it passes about 20 ms. Working all that time, or held up? */
++                fprintf(stderr, "[task-slow] taskset=0x%08X task=%u round took %.2f ms, %.2f ms of it processor time\n",
++                        taskset_ea, taskId, run / 1000.0, (t_enter_cpu - t_resume_cpu) / 1000.0);
+             if (wake > wake_max) wake_max = wake;
+             if (park > park_max) park_max = park;
+             if (wake > 10000) over10++;
+@@ -1590,7 +1601,7 @@
+ #endif
+             t_report = now; cpu0 = spu_task_cpu_us(); n = run_sum = run_max = wake_sum = wake_max = park_max = over10 = over20 = 0;
+         }
+-        t_resume = now;
++        t_resume = now; t_resume_cpu = spu_task_cpu_us();
+     }
+     task_run_after_wait();
+     return 0;

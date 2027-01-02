@@ -123,6 +123,7 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-pending-pointer-tests.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-call-lookup.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-audio-buffer-kept.diff
+        git apply --whitespace=nowarn ../../patches/ps3recomp-slow-round-log.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
