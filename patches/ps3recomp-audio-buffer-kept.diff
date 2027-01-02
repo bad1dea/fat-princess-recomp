@@ -1,0 +1,41 @@
+--- a/libs/audio/cellAudio.c
++++ b/libs/audio/cellAudio.c
+@@ -407,6 +407,22 @@
+ static UINT32               s_wasapi_buf_frames = 0;
+ static unsigned long long   g_audio_starved;      /* submits that found the device buffer already empty: an audible gap */
+ static int                  s_wasapi_ms = 20;     /* buffer asked for; grows when the device keeps running dry */
++/* The size found by audio_backend_recover is kept in the file FP_AUDIO_BUF_FILE names (one number, ms): without it every
++ * start ran dry three times again before the buffer grew. */
++static void wasapi_ms_load(void)
++{
++    static int done; if (done) return; done = 1;
++    const char* name = getenv("FP_AUDIO_BUF_FILE");
++    FILE* f = name && *name ? fopen(name, "r") : NULL;
++    int v = 0;
++    if (f) { if (fscanf(f, "%d", &v) == 1 && v > s_wasapi_ms && v <= 50) s_wasapi_ms = v; fclose(f); }
++}
++static void wasapi_ms_save(void)
++{
++    const char* name = getenv("FP_AUDIO_BUF_FILE");
++    FILE* f = name && *name ? fopen(name, "w") : NULL;
++    if (f) { fprintf(f, "%d\n", s_wasapi_ms); fclose(f); }
++}
+ static int                  s_wasapi_filled;      /* the open device has been given sound at least once */
+ static volatile LONG        s_wasapi_reroute;     /* Windows' default output changed: reopen on the new one */
+ 
+@@ -474,6 +490,7 @@
+ 
+     /* Event-driven mode. 20 ms to start with: two of Windows' 10 ms periods (audio_backend_recover raises it).
+      * FP_AUDIO_BUF_MS pins it. */
++    wasapi_ms_load();
+     { const char* e = getenv("FP_AUDIO_BUF_MS"); const int v = e ? atoi(e) : 0; if (v >= 10 && v <= 200) s_wasapi_ms = v; }
+     REFERENCE_TIME buf_duration = (REFERENCE_TIME)s_wasapi_ms * 10000; /* 100ns units */
+     s_wasapi_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+@@ -599,6 +616,7 @@
+         s_wasapi_ms += 10; dry_t0 = 0;
+         audio_backend_shutdown();
+         const int ok = audio_backend_init() == 0;
++        if (ok) wasapi_ms_save();
+         fprintf(stderr, "[audio-adapt] output ran dry, buffer now %d ms (%u frames): %s%c", s_wasapi_ms,
+                 (unsigned)s_wasapi_buf_frames, ok ? "ok" : "failed", 10);
+         return;

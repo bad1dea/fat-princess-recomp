@@ -194,6 +194,9 @@ extern "C" void fp_desktop_prepare(int* argc, char*** argv) {
     // The Intel package carries its own MoltenVK; SDL's window only takes it from an explicit path.
     if (const fs::path vk = program_dir() / "lib" / "libMoltenVK.dylib"; fs::exists(vk)) put("SDL_VULKAN_LIBRARY", vk.string());
 #endif
+#ifdef _WIN32
+    put("FP_AUDIO_BUF_FILE", d + "/data/audio-buffer.txt");   // the sound buffer this PC turned out to need
+#endif
     put("PS3_VFS_ROOT", d + "/data");
     put("PS3_HDD0_ROOT", d + "/data/dev_hdd0");
     put("PS3_NET_SOCKETS", "1");
