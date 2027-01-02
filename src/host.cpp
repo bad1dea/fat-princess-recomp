@@ -1227,6 +1227,8 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
 #include <dlfcn.h>
 #include <unordered_set>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <pthread.h>
 #endif
 namespace {
 constexpr size_t prof_capacity = 1u << 22;
@@ -1294,6 +1296,64 @@ void prof_handler(int, siginfo_t*, void* uc) {
     }
 #endif
 }
+#if defined(__APPLE__) && defined(__aarch64__)
+// FP_PROF_MACH=1 (with FP_PROF): a thread looks at every running thread 200 times a second. The timer signal above reaches a
+// thread when it next enters the kernel, so it counts ordinary code as the system call that follows it.
+void prof_mach_loop() {
+    pthread_setname_np("profiler");
+    const thread_t self = mach_thread_self();
+    auto next = std::chrono::steady_clock::now();
+    for (;;) {
+        next += std::chrono::milliseconds(5);
+        std::this_thread::sleep_until(next);
+        thread_act_array_t list = nullptr; mach_msg_type_number_t n = 0;
+        if (task_threads(mach_task_self(), &list, &n) != KERN_SUCCESS) continue;
+        const uint32_t us = uint32_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        for (mach_msg_type_number_t t = 0; t < n; ++t) {
+            thread_basic_info_data_t info{}; mach_msg_type_number_t c = THREAD_BASIC_INFO_COUNT;
+            if (list[t] == self || thread_info(list[t], THREAD_BASIC_INFO, thread_info_t(&info), &c) != KERN_SUCCESS || info.run_state != TH_STATE_RUNNING) continue;
+            thread_identifier_info_data_t id{}; c = THREAD_IDENTIFIER_INFO_COUNT;
+            if (thread_info(list[t], THREAD_IDENTIFIER_INFO, thread_info_t(&id), &c) != KERN_SUCCESS) continue;
+            const size_t i = prof_count.load();
+            if (i >= prof_stack_capacity) break;
+            arm_thread_state64_t st{}; c = ARM_THREAD_STATE64_COUNT; uint64_t ret[4] = {};
+            // Between suspend and resume: nothing that allocates, logs or takes a lock.
+            if (thread_suspend(list[t]) != KERN_SUCCESS) continue;
+            const bool got = thread_get_state(list[t], ARM_THREAD_STATE64, thread_state_t(&st), &c) == KERN_SUCCESS;
+            if (got) {
+                uint64_t fp = arm_thread_state64_get_fp(st); const uint64_t sp = arm_thread_state64_get_sp(st);
+                for (int k = 0; k < 4 && !(fp & 7) && fp >= sp && fp - sp < (1u << 20); ++k) {
+                    vm_size_t size = 0; uint64_t frame[2];
+                    if (vm_read_overwrite(mach_task_self(), fp, sizeof frame, vm_address_t(frame), &size) != KERN_SUCCESS || size != sizeof frame) break;
+                    ret[k] = frame[1] & 0x0000ffffffffffffull;
+                    const uint64_t up = frame[0] & 0x0000ffffffffffffull;
+                    if (up <= fp) break;
+                    fp = up;
+                }
+            }
+            thread_resume(list[t]);
+            if (!got) continue;
+            const uint32_t tid = uint32_t(id.thread_id);
+            for (auto& have : prof_names) {
+                if (have.tid.load() == tid) break;
+                if (have.tid.load()) continue;
+                if (pthread_t pt = pthread_from_mach_thread_np(list[t])) pthread_getname_np(pt, have.name, sizeof have.name);
+                have.tid.store(tid);
+                break;
+            }
+            const uint64_t pc = arm_thread_state64_get_pc(st) & 0x0000ffffffffffffull, lr = arm_thread_state64_get_lr(st) & 0x0000ffffffffffffull;
+            prof_samples[i] = {tid, us, pc};
+            prof_callers[i] = {tid, us, lr};
+            auto& out = prof_stacks[i];
+            out.tid = tid; out.us = us; out.pc = pc; out.lr = lr;
+            for (int k = 0; k < 4; ++k) out.r[k] = ret[k];
+            prof_count.store(i + 1);
+        }
+        for (mach_msg_type_number_t t = 0; t < n; ++t) mach_port_deallocate(mach_task_self(), list[t]);
+        vm_deallocate(mach_task_self(), vm_address_t(list), n * sizeof *list);
+    }
+}
+#endif
 void prof_start() {
     const char* path = std::getenv("FP_PROF");
     if (!path || !*path || prof_samples) return;
@@ -1305,11 +1365,15 @@ void prof_start() {
     prof_callers = static_cast<ProfSample*>(calloc(prof_capacity, sizeof(ProfSample)));
     prof_stacks = static_cast<ProfStack*>(calloc(prof_stack_capacity, sizeof(ProfStack)));
 #endif
+    bool by_signal = true;
+#if defined(__APPLE__) && defined(__aarch64__)
+    if (const char* e = std::getenv("FP_PROF_MACH"); e && *e == '1' && prof_samples && prof_callers && prof_stacks) { by_signal = false; std::thread(prof_mach_loop).detach(); }
+#endif
     struct sigaction sa{};
     sa.sa_sigaction = prof_handler; sa.sa_flags = SA_SIGINFO | SA_RESTART;
     sigaction(SIGPROF, &sa, nullptr);
     itimerval timer{{0, 1000}, {0, 1000}};
-    setitimer(ITIMER_PROF, &timer, nullptr);
+    if (by_signal) setitimer(ITIMER_PROF, &timer, nullptr);
     std::string out = path;
     std::thread([out, write_every] {
 #if defined(__APPLE__)

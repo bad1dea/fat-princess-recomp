@@ -2,6 +2,11 @@ name: Windows build
 
 on:
   workflow_dispatch:
+    inputs:
+      map:
+        description: "Add fp_native.map (function addresses) to the sealed artifact, for reading a profile"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["src/**", "CMakeLists.txt", "patches/**", "encrypted/**", ".github/**", "tools/windows/**"]
@@ -27,7 +32,9 @@ jobs:
           FP_RELEASE_SECRET: ${{ secrets.FP_BUILD_SECRET }}
         run: |
           $env:VCPKG_ROOT = $env:VCPKG_INSTALLATION_ROOT
+          if ('${{ inputs.map }}' -eq 'true') { $env:_LINK_ = "/MAP:$env:RUNNER_TEMP\fp_native.map" }
           powershell -ExecutionPolicy Bypass -File tools\windows\build_vs.ps1 -Yes
+          if ('${{ inputs.map }}' -eq 'true') { Copy-Item "$env:RUNNER_TEMP\fp_native.map" dist\fat-princess-windows-vs\ }
       - name: Build log
         if: always()
         shell: bash
