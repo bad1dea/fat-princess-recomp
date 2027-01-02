@@ -107,6 +107,7 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-job-ls.diff
         # The SPURS scheduler sleeps while no workload exists, instead of looking every millisecond.
         git apply --whitespace=nowarn ../../patches/ps3recomp-spurs-idle.diff
+        git apply --whitespace=nowarn ../../patches/ps3recomp-spu-hot-paths.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

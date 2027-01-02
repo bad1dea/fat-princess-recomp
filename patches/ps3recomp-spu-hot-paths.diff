@@ -1,0 +1,153 @@
+--- a/runtime/spu/spu_channels.c
++++ b/runtime/spu/spu_channels.c
+@@ -389,9 +389,23 @@
+     return engine;
+ }
+ 
++/* A job runs start to end on one host thread, so it can use an engine that belongs to the thread and stay out of the
++ * registry: taking the registry lock twice per job was 3% of the game's CPU on an iPad. A job started from inside another
++ * one finds the engine busy and uses the registry as before. */
++static SPU_TLS mfc_engine t_job_mfc;
++static SPU_TLS int t_job_mfc_busy;
++void spu_mfc_attach_thread(spu_context* ctx)
++{
++    if (t_job_mfc_busy || ctx->mfc_hint) return;
++    t_job_mfc_busy = 1;
++    mfc_engine_init(&t_job_mfc);
++    ctx->mfc_hint = &t_job_mfc;
++}
++
+ void spu_mfc_release(spu_context* ctx)
+ {
+     if (!ctx) return;
++    if (ctx->mfc_hint == &t_job_mfc) { ctx->mfc_hint = NULL; t_job_mfc_busy = 0; return; }
+     ctx->mfc_hint = NULL;
+     AcquireSRWLockExclusive(&s_mfc_claim_lock);
+     for (spu_mfc_slot** link = &s_mfc_slots; *link; link = &(*link)->next) {
+@@ -1596,9 +1610,11 @@
+  * unrelated overlays using the same address. Registration precedes execution. */
+ static struct { uint32_t entry; int image_id; } s_stack_reset[16];
+ static unsigned s_stack_reset_count;
++uint64_t g_spu_stack_reset_map;   /* bit (pc >> 2) & 63 set for each registered entry: a clear bit rules the entry out */
+ void spu_register_stack_reset_entry(uint32_t entry, int image_id)
+ {
+     if (s_stack_reset_count < 16) {
++        g_spu_stack_reset_map |= 1ull << (((entry & SPU_LS_MASK) >> 2) & 63);
+         s_stack_reset[s_stack_reset_count].entry = entry & SPU_LS_MASK;
+         s_stack_reset[s_stack_reset_count++].image_id = image_id;
+     }
+--- a/runtime/spu/spu_context.h
++++ b/runtime/spu/spu_context.h
+@@ -425,6 +425,8 @@
+ /* Release private DMA state only when the execution owner has stopped using
+  * the context. Pair with spu_coh_unregister before a reset or destruction. */
+ void spu_mfc_release(spu_context* ctx);
++/* Give a job context this thread's own MFC engine until spu_mfc_release. */
++void spu_mfc_attach_thread(spu_context* ctx);
+ void spu_mfc_forget_range(uintptr_t lo, uintptr_t hi);
+ 
+ static inline void spu_context_init(spu_context* ctx, uint32_t spu_id)
+--- a/runtime/spu/spu_drain.c
++++ b/runtime/spu/spu_drain.c
+@@ -6,6 +6,7 @@
+  * functions (not macros) means the SPU_DRAIN/SPU_RET call sites are already in
+  * place -- later milestones only replace the bodies. */
+ #include "spu_context.h"
++#include "spu_lockstep.h"
+ #include <setjmp.h>
+ 
+ /* See spu_context.h `irq_frame`. */
+@@ -77,7 +78,8 @@
+     /* The full path also handles the one thing that matters here: a job that branched to LS 0 is complete. */
+     if (__builtin_expect(diag || (ctx->pc & SPU_LS_MASK) == 0, 0)) { spu_task_launch_check_diag(ctx, fn); return; }
+     extern void spu_check_stack_reset(spu_context*, void (*)(spu_context*));
+-    spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);
++    extern uint64_t g_spu_stack_reset_map;
++    if (__builtin_expect((g_spu_stack_reset_map >> ((ctx->pc >> 2) & 63)) & 1, 0)) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);
+     ctx->steps++;
+ }
+ static void spu_task_launch_check_diag(spu_context* ctx, void* fn)
+@@ -442,7 +444,7 @@
+             void (*fn)(spu_context*) = g_spu_trampoline_fn;
+             g_spu_trampoline_fn = 0;
+             ctx->drain_ret_pc = return_pc & SPU_LS_MASK;   /* re-set: a nested drain changed it */
+-            yz_lockstep_tick(ctx);
++            if (__builtin_expect(g_yz_lockstep_on != 0, 0)) yz_lockstep_tick(ctx);
+             spu_task_launch_check(ctx, (void*)fn);
+             if (ctx->int_enable && (ctx->event_status & ctx->event_mask)) {
+                 void (*vf)(spu_context*) = spu_take_interrupt(ctx, fn);
+--- a/runtime/spu/spu_helpers.h
++++ b/runtime/spu/spu_helpers.h
+@@ -1692,6 +1692,27 @@
+ static inline u128 spu_ilhu(uint16_t imm){ return spu_splat_u32((uint32_t)imm << 16); }
+ static inline u128 spu_iohl(u128 a, uint16_t imm){ u128 r; for(int i=0;i<4;i++) r._u32[i]=a._u32[i]|(uint32_t)imm; return r; }
+ 
++/* The game's lifted images only: a DMA is eight channel writes, and six of them just set a field that the command reads
++ * later. Store those in place; the command, the tag update and every other channel still go through spu_wrch.
++ * (SPU_CHHIST does not count the stores made here.) */
++#ifdef SPU_FORCE_RZ
++void spu_wrch(spu_context* ctx, uint32_t channel, u128 value);
++static inline void spu_wrch_inline(spu_context* ctx, uint32_t channel, u128 value)
++{
++    const uint32_t v = value._u32[0];
++    switch (channel) {
++    case MFC_LSA:       ctx->mfc_lsa = v; return;
++    case MFC_EAH:       ctx->mfc_eah = v; return;
++    case MFC_EAL:       ctx->mfc_eal = v; return;
++    case MFC_Size:      ctx->mfc_size = v; return;
++    case MFC_TagID:     ctx->mfc_tag = v & 0x1F; return;
++    case MFC_WrTagMask: ctx->mfc_tag_mask = v; return;
++    default:            spu_wrch(ctx, channel, value); return;
++    }
++}
++#define spu_wrch(ctx, channel, value) spu_wrch_inline(ctx, channel, value)
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/runtime/spu/spu_lifted_job.h
++++ b/runtime/spu/spu_lifted_job.h
+@@ -162,6 +162,7 @@
+ {
+     if (!entry) return -1;
+     spu_context_init_keep_ls(ctx, 0);
++    spu_mfc_attach_thread(ctx);
+     { static int s_cl = -1;
+       if (s_cl < 0) s_cl = getenv("SPU_CTX_LOG") ? 1 : 0;
+       if (s_cl) { fprintf(stderr, "[spu-ctx] new job context %p image=%d\n",
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -1293,6 +1293,14 @@
+  * from descheduling/other waits inside the work cycle. Park is the whole wait,
+  * including time until the producer signals; it is NOT a signal-wakeup latency. */
+ void (*g_spu_task_run_observer)(uint32_t, uint32_t, int, uint64_t, uint64_t);
++/* The CPU figure is a system call on Apple (8% of the game's CPU on an iPad), so it is read only for an observer that uses it
++ * or with SPU_TASK_RUN_CPU=1. */
++static unsigned long long task_run_cpu_us(void)
++{
++    static int on=-1;
++    if(on<0) {const char* e=getenv("SPU_TASK_RUN_CPU");on=e && !strcmp(e,"1");}
++    return on || g_spu_task_run_observer ? spu_task_cpu_us() : 0;
++}
+ static int task_run_timing_on(void)
+ {
+     static _Thread_local int on=-1;
+@@ -1307,7 +1315,7 @@
+ static void task_run_before_wait(uint32_t taskset,uint32_t task)
+ {
+     if(!task_run_timing_on()) return;
+-    const unsigned long long now=spu_task_us(),cpu=spu_task_cpu_us();
++    const unsigned long long now=spu_task_us(),cpu=task_run_cpu_us();
+     if(s_run_timing.taskset!=taskset || s_run_timing.task!=task) {
+         memset(&s_run_timing,0,sizeof s_run_timing);s_run_timing.taskset=taskset;s_run_timing.task=task;
+     }
+@@ -1347,7 +1355,7 @@
+         s_run_timing.epoch=now;s_run_timing.run_n=s_run_timing.park_n=s_run_timing.cpu_n=0;
+         s_run_timing.run_sum=s_run_timing.run_max=s_run_timing.cpu_sum=s_run_timing.cpu_max=s_run_timing.park_sum=s_run_timing.park_max=0;
+     }
+-    s_run_timing.resume=spu_task_us();s_run_timing.cpu_resume=spu_task_cpu_us();
++    s_run_timing.resume=spu_task_us();s_run_timing.cpu_resume=task_run_cpu_us();
+     if(g_spu_task_run_observer)
+         g_spu_task_run_observer(s_run_timing.taskset,s_run_timing.task,1,0,0);
+ }
