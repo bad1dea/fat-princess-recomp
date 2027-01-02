@@ -1,0 +1,349 @@
+--- a/runtime/spu/spu_context.h
++++ b/runtime/spu/spu_context.h
+@@ -10,6 +10,7 @@
+ #ifndef SPU_CONTEXT_H
+ #define SPU_CONTEXT_H
+ 
++#include <stddef.h>
+ #include "../../include/ps3emu/ps3types.h"
+ #include <stdint.h>
+ #include <string.h>
+@@ -433,6 +434,17 @@
+     ctx->spu_id = spu_id;
+     ctx->status = SPU_STATUS_STOPPED;
+ }
++
++/* The same without touching ls_store, for a caller that has filled it or is about to. */
++static inline void spu_context_init_keep_ls(spu_context* ctx, uint32_t spu_id)
++{
++    const size_t tail = offsetof(spu_context, ls);
++    memset(ctx->gpr, 0, sizeof ctx->gpr);
++    memset((uint8_t*)ctx + tail, 0, sizeof(*ctx) - tail);
++    ctx->ls     = ctx->ls_store;
++    ctx->spu_id = spu_id;
++    ctx->status = SPU_STATUS_STOPPED;
++}
+ 
+ /* ---------------------------------------------------------------------------
+  * Local store access helpers
+--- a/runtime/spu/spu_lifted_job.h
++++ b/runtime/spu/spu_lifted_job.h
+@@ -151,8 +151,9 @@
+     uint32_t group_id;
+ } spu_run_opts;
+ 
+-static inline int32_t spu_run_lifted_job_abi(spu_lifted_entry_fn entry,
+-                                             uint8_t* local_store,
++/* As spu_run_lifted_job_abi below, on a context the caller owns with the job already in ctx->ls_store: no copy in or out. */
++static inline int32_t spu_run_lifted_job_ctx(spu_context* ctx,
++                                             spu_lifted_entry_fn entry,
+                                              uint32_t args_ea,
+                                              int image_id,
+                                              int spurs_task_abi,
+@@ -160,18 +161,17 @@
+                                              const spu_run_opts* opts)
+ {
+     if (!entry) return -1;
+-    spu_context ctx;
+-    spu_context_init(&ctx, 0);
++    spu_context_init_keep_ls(ctx, 0);
+     { static int s_cl = -1;
+       if (s_cl < 0) s_cl = getenv("SPU_CTX_LOG") ? 1 : 0;
+       if (s_cl) { fprintf(stderr, "[spu-ctx] new job context %p image=%d\n",
+-                          (void*)&ctx, image_id); fflush(stderr); } }
+-    ctx.image_id = image_id;     /* select this image's indirect-branch table */
++                          (void*)ctx, image_id); fflush(stderr); } }
++    ctx->image_id = image_id;     /* select this image's indirect-branch table */
+     if (opts) {
+-        ctx.spu_id              = opts->spu_id;
+-        ctx.spu_group_id        = opts->group_id;
+-        ctx.park_on_empty_inmbox = opts->park_on_empty;
+-        if (opts->inmbox_val) spu_channel_write(&ctx.ch_in_mbox, opts->inmbox_val);
++        ctx->spu_id              = opts->spu_id;
++        ctx->spu_group_id        = opts->group_id;
++        ctx->park_on_empty_inmbox = opts->park_on_empty;
++        if (opts->inmbox_val) spu_channel_write(&ctx->ch_in_mbox, opts->inmbox_val);
+         /* Publish the LIVE context for the duration of the run so the PPU side
+          * (sys_spu_thread_write_spu_mb) can poke this worker's mailbox and wake
+          * it where it stands, instead of restarting it from its entry.
+@@ -183,20 +183,19 @@
+          * init and consumes the next command as though it were a startup
+          * parameter. */
+         extern void spu_thread_publish_ctx(uint32_t tid, void* c);
+-        if (opts->spu_id) spu_thread_publish_ctx(opts->spu_id, &ctx);
++        if (opts->spu_id) spu_thread_publish_ctx(opts->spu_id, ctx);
+     }
+     /* Initialize the SPU stack pointer to the top of local store (the SPU ABI
+      * expects r1 = top-16, 16-byte aligned, with a NULL back-chain). Without
+      * this it is 0 from spu_context_init, so the first `r1 -= frame` wraps
+      * negative -> garbage stack -> null function pointers -> branch to LS 0. */
+-    ctx.gpr[1]._u32[0] = SPU_LS_SIZE - 0x10;   /* 0x3FFF0 for a 256KB LS */
+-    if (local_store) memcpy(ctx.ls, local_store, SPU_LS_SIZE);  /* job's LS in */
++    ctx->gpr[1]._u32[0] = SPU_LS_SIZE - 0x10;   /* 0x3FFF0 for a 256KB LS */
+     /* A SpursTasksetContext at LS 0x2700 (built by spurs_pm_build_context) writes
+      * syscallAddr=0xA70 at STC_SYSCALL_ADDR (0x27C4). That sentinel means "this is
+      * a generic SPURS taskset task" (LBP's audio SPEEX/MultiStream tasks) -- flOw
+      * jobs never plant it, so keying off it cannot change their behaviour. */
+-    #define _LB(o) (((uint32_t)ctx.ls[(o)]<<24)|((uint32_t)ctx.ls[(o)+1]<<16)| \
+-                    ((uint32_t)ctx.ls[(o)+2]<<8)|ctx.ls[(o)+3])
++    #define _LB(o) (((uint32_t)ctx->ls[(o)]<<24)|((uint32_t)ctx->ls[(o)+1]<<16)| \
++                    ((uint32_t)ctx->ls[(o)+2]<<8)|ctx->ls[(o)+3])
+     int taskset_ctx = (_LB(0x27C4) == 0xA70u);
+     if (spurs_task_abi) {
+         if (r3_override) {
+@@ -218,11 +217,11 @@
+              *
+              * A substituted eaContext remains the fallback below, for a task
+              * whose real argument this runtime never captured. */
+-            ctx.gpr[3]._u32[0] = r3_override[0];   /* 0x40-marker handle       */
+-            ctx.gpr[3]._u32[1] = r3_override[1];   /* task control block EA    */
+-            ctx.gpr[3]._u32[2] = r3_override[2];   /* queue/lock EA            */
+-            ctx.gpr[3]._u32[3] = r3_override[3];
+-            if (!ctx.gpr[3]._u32[1]) ctx.gpr[3]._u32[1] = args_ea;
++            ctx->gpr[3]._u32[0] = r3_override[0];   /* 0x40-marker handle       */
++            ctx->gpr[3]._u32[1] = r3_override[1];   /* task control block EA    */
++            ctx->gpr[3]._u32[2] = r3_override[2];   /* queue/lock EA            */
++            ctx->gpr[3]._u32[3] = r3_override[3];
++            if (!ctx->gpr[3]._u32[1]) ctx->gpr[3]._u32[1] = args_ea;
+         } else if (image_id == 22) {
+             /* cri_mpv leaf (func_00003E68) gate is `rotmai(r3.word0, 112) == 64`
+              * = an ARITHMETIC RIGHT-SHIFT BY 16 then ceqi 64, i.e. it wants
+@@ -231,19 +230,19 @@
+              * path (func_00003ED8, which DMAs the video job); else it halts
+              * (func_00003ED0). NOTE: r3.word0 = 0x40 (my earlier misread) shifts
+              * to 0 and FAILS the gate -> no decode, no DMA. Use 0x00400000. */
+-            ctx.gpr[3]._u32[0] = 0x00400000u;   /* >>16 == 64 -> cri real decode path */
+-            ctx.gpr[3]._u32[1] = args_ea;       /* eaContext -> r3.word1 */
++            ctx->gpr[3]._u32[0] = 0x00400000u;   /* >>16 == 64 -> cri real decode path */
++            ctx->gpr[3]._u32[1] = args_ea;       /* eaContext -> r3.word1 */
+         } else if (taskset_ctx) {
+             /* Generic SPURS task (RPCS3 spursTasksetStartTask): r3 = the task's
+              * 16-byte CellSpursTaskArgument (TaskInfo.args, DMA'd to LS 0x2780 by
+              * spurs_pm_build_context), passed by value -- NOT the cri 0x40 marker. */
+-            ctx.gpr[3]._u32[0] = _LB(0x2780);
+-            ctx.gpr[3]._u32[1] = _LB(0x2784);
+-            ctx.gpr[3]._u32[2] = _LB(0x2788);
+-            ctx.gpr[3]._u32[3] = _LB(0x278C);
++            ctx->gpr[3]._u32[0] = _LB(0x2780);
++            ctx->gpr[3]._u32[1] = _LB(0x2784);
++            ctx->gpr[3]._u32[2] = _LB(0x2788);
++            ctx->gpr[3]._u32[3] = _LB(0x278C);
+         } else {
+-            ctx.gpr[3]._u32[0] = 0x00400000u;   /* 0x40 marker (>>16==64), DMA tag 0 */
+-            ctx.gpr[3]._u32[1] = args_ea;       /* eaContext -> r3.word1 */
++            ctx->gpr[3]._u32[0] = 0x00400000u;   /* 0x40 marker (>>16==64), DMA tag 0 */
++            ctx->gpr[3]._u32[1] = args_ea;       /* eaContext -> r3.word1 */
+         }
+     } else {
+         /* RAW SPU THREAD (opts set): sys_spu_thread_argument is FOUR u64s
+@@ -263,11 +262,11 @@
+                 const uint8_t* p_ = vm_base + args_ea + i * 8;
+                 uint32_t hi = ((uint32_t)p_[0]<<24)|((uint32_t)p_[1]<<16)|((uint32_t)p_[2]<<8)|p_[3];
+                 uint32_t lo = ((uint32_t)p_[4]<<24)|((uint32_t)p_[5]<<16)|((uint32_t)p_[6]<<8)|p_[7];
+-                ctx.gpr[3 + i]._u32[0] = lo;
+-                ctx.gpr[3 + i]._u32[1] = hi;
++                ctx->gpr[3 + i]._u32[0] = lo;
++                ctx->gpr[3 + i]._u32[1] = hi;
+             }
+         } else {
+-            ctx.gpr[3]._u32[0] = args_ea;                       /* simple-job arg -> r3 */
++            ctx->gpr[3]._u32[0] = args_ea;                       /* simple-job arg -> r3 */
+         }
+     }
+     /* The r3_override path already carries the game's 0x0040xxxx marker (which
+@@ -282,29 +281,29 @@
+     if (spurs_task_abi && (image_id == 22 || taskset_ctx)) {
+         uint32_t spurs_lo = _LB(0x2764);
+         if (spurs_lo) {
+-            ctx.gpr[4]._u32[0] = _LB(0x2768);  /* args hi (d0) */
+-            ctx.gpr[4]._u32[1] = _LB(0x276C);  /* args lo      */
+-            ctx.gpr[4]._u32[2] = _LB(0x2760);  /* spurs hi (d1)*/
+-            ctx.gpr[4]._u32[3] = spurs_lo;     /* spurs lo = CellSpurs EA */
++            ctx->gpr[4]._u32[0] = _LB(0x2768);  /* args hi (d0) */
++            ctx->gpr[4]._u32[1] = _LB(0x276C);  /* args lo      */
++            ctx->gpr[4]._u32[2] = _LB(0x2760);  /* spurs hi (d1)*/
++            ctx->gpr[4]._u32[3] = spurs_lo;     /* spurs lo = CellSpurs EA */
+         }
+     }
+     #undef _LB
+     if (taskset_ctx && getenv("SPURS_TASKSET_TRACE")) {
+         fprintf(stderr, "[taskset] run image=%d r3=%08X %08X %08X %08X "
+                 "r4=%08X %08X %08X %08X\n", image_id,
+-                ctx.gpr[3]._u32[0], ctx.gpr[3]._u32[1], ctx.gpr[3]._u32[2], ctx.gpr[3]._u32[3],
+-                ctx.gpr[4]._u32[0], ctx.gpr[4]._u32[1], ctx.gpr[4]._u32[2], ctx.gpr[4]._u32[3]);
++                ctx->gpr[3]._u32[0], ctx->gpr[3]._u32[1], ctx->gpr[3]._u32[2], ctx->gpr[3]._u32[3],
++                ctx->gpr[4]._u32[0], ctx->gpr[4]._u32[1], ctx->gpr[4]._u32[2], ctx->gpr[4]._u32[3]);
+         fflush(stderr);
+     }
+     int _halted = 0;
+     { extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
+-      _halted = spu_run_with_halt(entry, &ctx); }               /* run with halt pad   */
++      _halted = spu_run_with_halt(entry, ctx); }               /* run with halt pad   */
+     if (taskset_ctx && getenv("SPURS_TASKSET_TRACE")) {
+         fprintf(stderr, "[taskset] returned image=%d halted=%d status=0x%X "
+                 "pc=0x%05X stop=0x%X r3=%08X r0=%08X\n",
+-                image_id, _halted, (unsigned)ctx.status,
+-                (unsigned)(ctx.pc & SPU_LS_MASK), (unsigned)ctx.stop_code,
+-                ctx.gpr[3]._u32[0], ctx.gpr[0]._u32[0]);
++                image_id, _halted, (unsigned)ctx->status,
++                (unsigned)(ctx->pc & SPU_LS_MASK), (unsigned)ctx->stop_code,
++                ctx->gpr[3]._u32[0], ctx->gpr[0]._u32[0]);
+     }
+     /* Raw-worker run summary (env SPU_WORKER_TRACE). A worker that produces no
+      * outbound word leaves the PPU blocked in sys_event_queue_receive forever,
+@@ -313,11 +312,11 @@
+     if (opts && getenv("SPU_WORKER_TRACE")) {
+         fprintf(stderr, "[worker] spu=0x%X halted=%d steps=%llu status=0x%X pc=0x%05X "
+                 "inmbox(n=%u) outmbox(n=%u v=0x%08X) outintr(n=%u v=0x%08X)\n",
+-                ctx.spu_id, _halted, (unsigned long long)ctx.steps, (unsigned)ctx.status,
+-                (unsigned)(ctx.pc & SPU_LS_MASK),
+-                (unsigned)ctx.ch_in_mbox.count,
+-                (unsigned)ctx.ch_out_mbox.count, ctx.ch_out_mbox.value,
+-                (unsigned)ctx.ch_out_intr_mbox.count, ctx.ch_out_intr_mbox.value);
++                ctx->spu_id, _halted, (unsigned long long)ctx->steps, (unsigned)ctx->status,
++                (unsigned)(ctx->pc & SPU_LS_MASK),
++                (unsigned)ctx->ch_in_mbox.count,
++                (unsigned)ctx->ch_out_mbox.count, ctx->ch_out_mbox.value,
++                (unsigned)ctx->ch_out_intr_mbox.count, ctx->ch_out_intr_mbox.value);
+         fflush(stderr);
+     }
+ 
+@@ -327,11 +326,11 @@
+      * blocked in sys_event_queue_receive. Same one-per-RUN rule the
+      * interpreter path uses -- one event per WRITE oversupplies the queue.
+      * Jobs (opts == NULL) keep their old behaviour exactly. */
+-    if (opts && !spu_channel_has_data(&ctx.ch_out_intr_mbox) &&
+-        spu_channel_has_data(&ctx.ch_out_mbox)) {
++    if (opts && !spu_channel_has_data(&ctx->ch_out_intr_mbox) &&
++        spu_channel_has_data(&ctx->ch_out_mbox)) {
+         extern void (*g_spu_out_mbox_hook)(uint32_t, uint32_t, int, uint32_t);
+         if (g_spu_out_mbox_hook)
+-            g_spu_out_mbox_hook(ctx.spu_group_id, ctx.spu_id, 1, ctx.ch_out_mbox.value);
++            g_spu_out_mbox_hook(ctx->spu_group_id, ctx->spu_id, 1, ctx->ch_out_mbox.value);
+     }
+     if (opts && opts->spu_id) {
+         extern void spu_thread_publish_ctx(uint32_t tid, void* c);
+@@ -340,12 +339,28 @@
+     /* ctx is a stack local that may have taken a lock-line reservation; left
+      * in the reserver set it is walked by the next PPU store to that line.
+      * GH3's Havok task returning is what first hit it. */
+-    spu_mfc_release(&ctx);
+-    spu_coh_unregister(&ctx);
+-    if (local_store) memcpy(local_store, ctx.ls, SPU_LS_SIZE);  /* LS back out */
++    spu_mfc_release(ctx);
++    spu_coh_unregister(ctx);
+     return 0;
+ }
+ 
++static inline int32_t spu_run_lifted_job_abi(spu_lifted_entry_fn entry,
++                                             uint8_t* local_store,
++                                             uint32_t args_ea,
++                                             int image_id,
++                                             int spurs_task_abi,
++                                             const uint32_t* r3_override,
++                                             const spu_run_opts* opts)
++{
++    if (!entry) return -1;
++    spu_context ctx;
++    if (local_store) memcpy(ctx.ls_store, local_store, SPU_LS_SIZE);  /* job's LS in */
++    else memset(ctx.ls_store, 0, SPU_LS_SIZE);
++    const int32_t rc = spu_run_lifted_job_ctx(&ctx, entry, args_ea, image_id, spurs_task_abi, r3_override, opts);
++    if (local_store) memcpy(local_store, ctx.ls_store, SPU_LS_SIZE);  /* LS back out */
++    return rc;
++}
++
+ static inline int32_t spu_run_lifted_job_img(spu_lifted_entry_fn entry,
+                                              uint8_t* local_store,
+                                              uint32_t args_ea,
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -535,6 +535,28 @@
+     ts_unlock();
+ }
+ 
++/* Each SPU task needs a cleared 256 KB local store. The task is loaded straight into the context it runs on, so that is one
++ * clear per task; a separate buffer meant a second clear and a copy in and out, about 1 GB/s in a full match. Each pool
++ * worker keeps its context: taking it from the allocator every time made the system drop and re-fault its pages. */
++#ifndef _WIN32
++static int spu_pool_enabled(void);
++static _Thread_local spu_context* t_ctx_kept;
++static spu_context* spu_ctx_take(void)
++{
++    spu_context* c = t_ctx_kept;
++    if (!c) return (spu_context*)calloc(1, sizeof *c);
++    t_ctx_kept = NULL;
++    memset(c->ls_store, 0, SPU_LS_SIZE);
++    return c;
++}
++static void spu_ctx_give(spu_context* c)
++{
++    if (c && !t_ctx_kept && spu_pool_enabled()) t_ctx_kept = c; else free(c);
++}
++#else
++static spu_context* spu_ctx_take(void) { return (spu_context*)calloc(1, sizeof(spu_context)); }
++static void spu_ctx_give(spu_context* c) { free(c); }
++#endif
+ static void spu_async_run_inner(spu_async_job* j);
+ static void spu_async_run(spu_async_job* j)
+ {
+@@ -562,6 +584,7 @@
+     if (spu_persist_ls_enabled() && j->taskset_ea && j->image_id != 22)
+         ts_slot = ts_ls_get(j->taskset_ea, j->taskid);
+     uint8_t* ls;
++    spu_context* own = NULL;    /* the context whose ls_store is `ls`, when not persisting */
+     if (ts_slot) {
+ #ifdef _WIN32
+         AcquireSRWLockExclusive(&ts_slot->lock);   /* serialize this taskset */
+@@ -575,7 +598,8 @@
+                     j->taskset_ea, j->taskid, j->image_id,
+                     ts_slot->loaded ? "REUSE (state retained)" : "first load"); fflush(stderr); }
+     } else {
+-        ls = (uint8_t*)calloc(1, SPU_LS_SIZE);
++        own = spu_ctx_take();
++        ls = own ? own->ls_store : NULL;
+     }
+     if (ls) {
+         uint32_t entry = 0;
+@@ -629,7 +653,8 @@
+                                                      j->args_ea, 23, 1, j->have_r3 ? j->r3 : 0, 0);
+                 fprintf(stderr, "[cri] taskset policy RETURNED rc=%d\n", prc);
+                 fflush(stderr);
+-                free(ls); free(j); return;
++                if (own) spu_ctx_give(own);
++                free(j); return;
+             }
+             /* YDKJ HLE cri-task path (image 22, cri_mpvps3spurs.elf): the real
+              * SPURS kernel/policy would build the task's SpursTasksetContext (LS
+@@ -841,8 +866,10 @@
+                 #undef RDBE32
+             }
+             spu_serial_acquire();       /* one SPU task runs at a time (LBP_SPU_SERIAL) */
+-            int32_t rc = spu_run_lifted_job_abi(j->fn, ls, j->args_ea, j->image_id,
+-                                                1, j->have_r3 ? j->r3 : 0, 0);
++            int32_t rc = own ? spu_run_lifted_job_ctx(own, j->fn, j->args_ea, j->image_id,
++                                                      1, j->have_r3 ? j->r3 : 0, 0)
++                             : spu_run_lifted_job_abi(j->fn, ls, j->args_ea, j->image_id,
++                                                      1, j->have_r3 ? j->r3 : 0, 0);
+             /* YDKJ_CRI_RESUME: a real SPURS task is PERSISTENT -- on yield (num=0)
+              * the kernel re-enters it when work is signaled. Our HLE runs it once,
+              * so it polls the (concurrently PPU-updated) eaContext, finds no work,
+@@ -900,7 +927,7 @@
+         }
+         /* Persistent LS is retained in its taskset slot for the next task; a
+          * per-dispatch LS is freed. */
+-        if (!ts_slot) free(ls);
++        if (own) spu_ctx_give(own);
+     }
+     if (ts_slot) {
+ #ifdef _WIN32
+@@ -1639,7 +1666,9 @@
+     pthread_attr_init(&attr);
+ #if defined(__APPLE__)
+     /* iOS schedules a thread without a QoS class like background work, often on an efficiency core. */
+-    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
++    /* FP_SPU_QOS=utility lets the workers run on the efficiency cores. */
++    { const char* q = getenv("FP_SPU_QOS");
++      pthread_attr_set_qos_class_np(&attr, (q && q[0] == 'u') ? QOS_CLASS_UTILITY : QOS_CLASS_USER_INITIATED, 0); }
+ #endif
+     int prc = EINVAL;
+     if (pthread_attr_setstacksize(&attr, 256u << 20) == 0)
