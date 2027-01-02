@@ -335,16 +335,19 @@ if(FP_BUILD_GAME)
   if(FP_PGO AND CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$" AND EXISTS "${FP_PGO_ARCHIVE}")
     get_filename_component(FP_CC_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
     string(REGEX MATCH "^[0-9]+" FP_CC_MAJOR "${CMAKE_CXX_COMPILER_VERSION}")
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
-      # Only Apple's own tool writes a format this compiler is sure to read; a Homebrew LLVM in PATH may be newer.
-      execute_process(COMMAND xcrun --find llvm-profdata OUTPUT_VARIABLE FP_XCRUN_PROFDATA
-                      OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-      if(FP_XCRUN_PROFDATA)
-        set(FP_LLVM_PROFDATA "${FP_XCRUN_PROFDATA}")
+    if(CMAKE_HOST_APPLE)
+      # The tool beside the compiler, else Xcode's: a Homebrew LLVM in PATH may write a newer format than this compiler
+      # reads. Not find_program: an iOS build only searches the iOS SDK.
+      set(FP_LLVM_PROFDATA "${FP_CC_DIR}/llvm-profdata")
+      if(NOT EXISTS "${FP_LLVM_PROFDATA}")
+        execute_process(COMMAND xcrun --find llvm-profdata OUTPUT_VARIABLE FP_LLVM_PROFDATA
+                        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
       endif()
     endif()
-    find_program(FP_LLVM_PROFDATA NAMES llvm-profdata llvm-profdata-${FP_CC_MAJOR}
-                 HINTS "${FP_CC_DIR}" "${FP_CC_DIR}/../bin" "/usr/lib/llvm-${FP_CC_MAJOR}/bin" NO_CACHE)
+    if(NOT FP_LLVM_PROFDATA)
+      find_program(FP_LLVM_PROFDATA NAMES llvm-profdata llvm-profdata-${FP_CC_MAJOR}
+                   HINTS "${FP_CC_DIR}" "${FP_CC_DIR}/../bin" "/usr/lib/llvm-${FP_CC_MAJOR}/bin" NO_CACHE)
+    endif()
     if(FP_LLVM_PROFDATA)
       set(FP_PGO_DIR "${CMAKE_BINARY_DIR}/pgo")
       if(NOT EXISTS "${FP_PGO_DIR}/fp.profdata" OR "${FP_PGO_ARCHIVE}" IS_NEWER_THAN "${FP_PGO_DIR}/fp.profdata")
