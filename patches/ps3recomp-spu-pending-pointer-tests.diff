@@ -1,0 +1,155 @@
+--- a/runtime/spu/spu_context.h
++++ b/runtime/spu/spu_context.h
+@@ -914,7 +914,7 @@
+  * none remain. The one central hook site for the faithful execution model. */
+ #define SPU_DRAIN(ctx) do {                                    \
+         spu_depth_guard(ctx);                                  \
+-        while (g_spu_trampoline_fn) {                           \
++        while ((ctx)->trampoline_fn) {                           \
+             /* SPU_TAILRET=1: a pending transfer whose target equals the   \
+              * link register IS a return. SPU_RET only recognises `bi $r0`;\
+              * code returning through another register (`bi $r6`, r6 = the \
+@@ -925,11 +925,11 @@
+             if (spu_tailret_enabled() && (ctx)->host_depth > 0 &&          \
+                 (((uint32_t)(ctx)->pc & SPU_LS_MASK) ==                    \
+                  ((ctx)->gpr[0]._u32[0] & SPU_LS_MASK))) {                 \
+-                g_spu_trampoline_fn = 0;                                   \
++                (ctx)->trampoline_fn = 0;                                   \
+                 break;                                                     \
+             }                                                              \
+-            void (*_tf)(spu_context*) = g_spu_trampoline_fn;    \
+-            g_spu_trampoline_fn = 0;                            \
++            void (*_tf)(spu_context*) = (ctx)->trampoline_fn;    \
++            (ctx)->trampoline_fn = 0;                            \
+             yz_lockstep_tick(ctx);                             \
+             spu_task_launch_check((ctx), (void*)_tf);          \
+             if ((ctx)->int_enable &&                            \
+@@ -950,7 +950,7 @@
+ #define SPU_RET(ctx) do {                                      \
+         (ctx)->pc = (ctx)->gpr[0]._u32[0];                     \
+         if ((ctx)->host_depth == 0)                            \
+-            g_spu_trampoline_fn = spu_indirect_branch;         \
++            (ctx)->trampoline_fn = spu_indirect_branch;         \
+         return;                                                \
+     } while (0)
+ 
+@@ -960,7 +960,7 @@
+  * the guest is going, and spu_drain_call's return-address check can then
+  * never match -- it restarts dispatch from r0's stale value instead. Same
+  * host-frame return as SPU_RET, publishing the register actually branched. */
+-#define SPU_RET_REG(ctx, n) do {                                       (ctx)->pc = (ctx)->gpr[n]._u32[0];                             if ((ctx)->host_depth == 0)                                        g_spu_trampoline_fn = spu_indirect_branch;                 return;                                                    } while (0)
++#define SPU_RET_REG(ctx, n) do {                                       (ctx)->pc = (ctx)->gpr[n]._u32[0];                             if ((ctx)->host_depth == 0)                                        (ctx)->trampoline_fn = spu_indirect_branch;                 return;                                                    } while (0)
+ 
+ #ifdef __cplusplus
+ } /* extern "C" */
+--- a/runtime/spu/tests/spu_interp_diff_test.c
++++ b/runtime/spu/tests/spu_interp_diff_test.c
+@@ -59,7 +59,6 @@
+ void spu_trace_pc(spu_context* c, uint32_t pc) { (void)c; (void)pc; }
+ /* SPU_DIFF_SHOW=N: print up to N mismatches per op (default 3). */
+ static int show_limit(void) { static int n = -1; if (n < 0) { const char* e = getenv("SPU_DIFF_SHOW"); n = e ? atoi(e) : 3; } return n; }
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;   /* lifted cases' tail dispatch */
+ uint8_t* vm_base = 0;   /* SPU_INTERP_XFER_LOG reads guest memory; never armed here */
+ void spu_ls_watch_slow(uint32_t l, int w, const uint8_t* p, uint32_t pc, uint32_t lr) { (void)l;(void)w;(void)p;(void)pc;(void)lr; }
+ 
+--- a/runtime/spu/tests/test_spu_interpreter_handoff.c
++++ b/runtime/spu/tests/test_spu_interpreter_handoff.c
+@@ -41,14 +41,14 @@
+     finish(c);
+ }
+ static void tail_entry(spu_context* c) {
+-    c->pc = 0x4000; g_spu_trampoline_fn = spu_indirect_branch;
++    c->pc = 0x4000; c->trampoline_fn = spu_indirect_branch;
+ }
+ static int queued_call;
+ static void nested_entry(spu_context* c) {
+     c->gpr[0] = spu_link(0x204);
+     c->host_depth++;
+     c->pc = 0x4000;
+-    if (queued_call) g_spu_trampoline_fn = spu_indirect_branch;
++    if (queued_call) c->trampoline_fn = spu_indirect_branch;
+     else spu_indirect_branch(c);
+     spu_drain_call(c, 0x204);
+     c->host_depth--;
+@@ -108,7 +108,7 @@
+         word(0x4004, 0x30004800);
+         uint32_t pc = spu_interp_run_until(&ctx, 0x4000, 0);
+         assert(pc == 0x240 && ctx.status == SPU_STATUS_RUNNING);
+-        assert(g_spu_trampoline_fn == NULL); /* adapter owns scheduling */
++        assert(ctx.trampoline_fn == NULL); /* adapter owns scheduling */
+         puts("pure-interpreter PASS"); return 0;
+     } else { fprintf(stderr, "unknown mode\n"); return 2; }
+     int halted = spu_run_with_halt(entry, &ctx);
+@@ -119,7 +119,7 @@
+     if (!strcmp(mode, "stepcap") || !strcmp(mode, "negative-stepcap")) {
+         assert(halted == 0 && ctx.status == SPU_STATUS_RUNNING);
+         assert(ctx.pc == 0x4004 && ctx.gpr[11]._u32[0] == 0);
+-        assert(g_spu_trampoline_fn == NULL);
++        assert(ctx.trampoline_fn == NULL);
+         puts("PASS"); return 0;
+     }
+     assert(ctx.gpr[21]._u32[0] == 0);
+--- a/runtime/spu/tests/test_spu_machine_status.c
++++ b/runtime/spu/tests/test_spu_machine_status.c
+@@ -56,7 +56,7 @@
+         word(0x4000,0x35000000|(7<<7)|(ie?0x40000:0x80000)); /* bi E/D $7 */
+         spu_indirect_branch(&ctx);
+         assert(ctx.int_enable==ie);check("branch feature bit",ie);
+-        g_spu_trampoline_fn=0;
++        ctx.trampoline_fn=0;
+     }
+     printf("PASS: %u machine-status channel cases\n",checks);return 0;
+ }
+--- a/tools/spu_lift_selftest.py
++++ b/tools/spu_lift_selftest.py
+@@ -98,7 +98,6 @@
+ /* The lifter grew references to these runtime hooks, and the standalone driver
+  * did not follow -- the validation has not linked since. Stub them so the test
+  * runs again; none affect the arithmetic being checked. */
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;
+ int g_wws_read_probe = 0;
+ int g_wws_code_probe = 0;
+ void yz_lockstep_tick(spu_context* c){ (void)c; }
+@@ -109,10 +108,10 @@
+ /* Calls return through the trampoline: run it until the callee's `bi $lr`
+  * lands back on the return address (the runtime's drain, minus interrupts). */
+ void spu_drain_call(spu_context* c, uint32_t ret){
+-    while (g_spu_trampoline_fn) {
+-        if (g_spu_trampoline_fn == spu_indirect_branch && (c->pc & 0x3FFFF) == (ret & 0x3FFFF))
+-            { g_spu_trampoline_fn = 0; return; }
+-        void (*f)(spu_context*) = g_spu_trampoline_fn; g_spu_trampoline_fn = 0; f(c);
++    while (c->trampoline_fn) {
++        if (c->trampoline_fn == spu_indirect_branch && (c->pc & 0x3FFFF) == (ret & 0x3FFFF))
++            { c->trampoline_fn = 0; return; }
++        void (*f)(spu_context*) = c->trampoline_fn; c->trampoline_fn = 0; f(c);
+     }
+ }
+ '''
+--- a/tools/test_spu_program_pipeline.py
++++ b/tools/test_spu_program_pipeline.py
+@@ -222,7 +222,6 @@
+                 control = (
+                     '#include "spu_workload.h"\n#include <assert.h>\n'
+                     'extern void spu_register_all(void);\n'
+-                    'SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);\n'
+                     'void spu_indirect_branch(spu_context* ctx) { (void)ctx; assert(0); }\n'
+                     'unsigned char image[] = {' + byte_list + '};\n'
+                     'int main(void) { unsigned char ls[SPU_LS_SIZE] = {0}; uint32_t entry;\n'
+@@ -278,7 +277,6 @@
+             '#include "spu_workload.h"\n#include <assert.h>\n'
+             'extern void spu_register_all(void);\n'
+             'extern spu_lifted_entry_fn spu_lookup(uint32_t, int);\n'
+-            'SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);\n'
+             'void spu_indirect_branch(spu_context* ctx) { (void)ctx; assert(0); }\n'
+             'int main(void) { spu_register_all();\n' + '\n'.join(body) + '\nreturn 0; }\n')
+         # Minimal consumer uses the same CMake generation helper as the template.
+--- a/tools/test_spu_smc_lqa_stqa.py
++++ b/tools/test_spu_smc_lqa_stqa.py
+@@ -46,7 +46,6 @@
+ #include "spu_helpers.h"
+ #include "spu_interp.h"
+ 
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
+ int g_spu_ls_watch_n = 0;   /* LS watch off */
+ void spu_ls_watch_slow(uint32_t lsa, int is_write, const uint8_t* p, uint32_t pc, uint32_t lr)
+ { (void)lsa; (void)is_write; (void)p; (void)pc; (void)lr; }
