@@ -25,6 +25,11 @@ jobs:
           sudo xcode-select -switch "${xc:-/Applications/Xcode.app}"
           xcodebuild -version
       - name: Host tools
+        env:
+          # Homebrew has hardly any ready packages left for Intel: updating the tools already on the image compiles them all
+          HOMEBREW_NO_AUTO_UPDATE: ${{ inputs.intel && '1' || '' }}
+          HOMEBREW_NO_INSTALL_UPGRADE: ${{ inputs.intel && '1' || '' }}
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: ${{ inputs.intel && '1' || '' }}
         run: |
           brew install sdl2 ninja zstd openssl@3 molten-vk vulkan-headers vulkan-loader glslang spirv-tools
           echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
