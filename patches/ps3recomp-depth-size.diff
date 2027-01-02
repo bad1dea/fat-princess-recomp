@@ -1,0 +1,142 @@
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -783,13 +783,21 @@
+ /* One depth target per guest zeta address. Sharing a single resource across a
+  * title's shadow, scene and post passes cross-contaminates later depth tests;
+  * upstream's ef3271b records that as "the black player-character mass". */
+-static u32 eng_zdepth_get(u32 location, u32 offset, u32 rt_w, u32 rt_h)
++static u32 eng_zdepth_get(u32 location, u32 offset, u32 clip_w, u32 clip_h, u32 target)
+ {
+-    /* The attachment must cover the whole canvas: an early pass declaring a
+-     * smaller clip than the live viewport otherwise gets a target the host
+-     * API rejects when a later, larger pass binds it. */
+-    u32 want_w = rt_w > g.width ? rt_w : g.width;
+-    u32 want_h = rt_h > g.height ? rt_h : g.height;
++    /* The attachment must cover the colour target it is bound with, which can
++     * be larger than this pass's clip. Sizes are the guest's: the output size
++     * (g.width, g.height) does not belong here. With a 3840x2160 output it made
++     * every depth target 3840x2160 before the render scale was applied on top,
++     * 11520x6480 for a 1920x1080 scene, and past the device's image limit from
++     * 1.5X on. A later, larger pass makes the target grow below. */
++    u32 want_w = clip_w, want_h = clip_h;
++    if (target < ENG_MAX_SURFACES) {
++        if (g.surfaces[target].w > want_w) want_w = g.surfaces[target].w;
++        if (g.surfaces[target].h > want_h) want_h = g.surfaces[target].h;
++    }
++    if (!want_w) want_w = g.width;
++    if (!want_h) want_h = g.height;
+     if (want_w > ENG_MAX_SURFACE_DIM || want_h > ENG_MAX_SURFACE_DIM)
+         return ENG_INVALID;
+ 
+@@ -2923,7 +2931,7 @@
+     rsx_dsp_get_surface(&g.rsx, &sf);
+     rsx_dsp_get_viewport(&g.rsx, &vp);
+     const u32 zslot = eng_zdepth_get(sf.zeta_location, sf.zeta_offset,
+-                                     sf.clip_w, sf.clip_h);
++                                     sf.clip_w, sf.clip_h, target);
+ 
+     /* A guest program pair that will not translate has no fallback: the draw
+      * is dropped, as the reference engine drops it. Substituting the built-in
+@@ -3149,7 +3157,7 @@
+         rsx_dsp_surface zs;
+         rsx_dsp_get_surface(&g.rsx, &zs);
+         pd_note(targets, n_targets,
+-                eng_zdepth_get(zs.zeta_location, zs.zeta_offset, zs.clip_w, zs.clip_h),
++                eng_zdepth_get(zs.zeta_location, zs.zeta_offset, zs.clip_w, zs.clip_h, targets[0]),
+                 NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+     }
+ 
+@@ -3173,7 +3181,7 @@
+         rsx_dsp_surface sf;
+         rsx_dsp_get_surface(&g.rsx, &sf);
+         const u32 zslot = eng_zdepth_get(sf.zeta_location, sf.zeta_offset,
+-                                         sf.clip_w, sf.clip_h);
++                                         sf.clip_w, sf.clip_h, targets[0]);
+         if (zslot == ENG_INVALID) return;
+         u32 flags = 0;
+         if (mask & RSX_CLEAR_DEPTH)   flags |= RSX_BE_CLEAR_DEPTH;
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -2748,7 +2748,8 @@
+ }
+ 
+ /* Reads the window image copied into s_sc_rb: centre pixel, a 64 point luma sample, an optional PPM, and the
+- * present counters. Logged every FP_VK_SC_CHECK_MS (default 5000, 0 = off). */
++ * present counters. Logged every FP_VK_SC_CHECK_MS (0 = off); unset,
++ * every 5 s and only six times: the copy back is the whole window, 33 MB at 4K, and waits for the GPU. */
+ static void vk_swapchain_check(u32 w, u32 h)
+ {
+     vk_invalidate(&s_sc_rb);
+@@ -2849,10 +2850,10 @@
+     /* Every few seconds (or when a dump was asked for) copy the window image back, so a run says whether the frame
+      * that reached the swapchain is black or only the screen is. */
+     static Uint32 next_check_ms;
+-    static int check_ms = -1;
+-    if (check_ms < 0) { const char* e = getenv("FP_VK_SC_CHECK_MS"); check_ms = e ? atoi(e) : 5000; }
++    static int check_ms = -1, checks_left = -1;
++    if (check_ms < 0) { const char* e = getenv("FP_VK_SC_CHECK_MS"); check_ms = e ? atoi(e) : 5000; if (!e) checks_left = 6; }
+     const Uint32 now_ms = SDL_GetTicks();
+-    const int do_check = s_sc_src_ok && ((check_ms > 0 && (Sint32)(now_ms - next_check_ms) >= 0) || s_sc_dump_path[0]) &&
++    const int do_check = s_sc_src_ok && ((check_ms > 0 && checks_left && (Sint32)(now_ms - next_check_ms) >= 0) || s_sc_dump_path[0]) &&
+                          !vk_ensure_buffer(&s_sc_rb, (VkDeviceSize)s_vk.sc_extent.width * s_vk.sc_extent.height * 4u,
+                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+     const u32 sc_w = s_vk.sc_extent.width, sc_h = s_vk.sc_extent.height;
+@@ -2941,6 +2942,7 @@
+     VkImageLayout last_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+     if (do_check) {
+         next_check_ms = now_ms + (Uint32)check_ms;
++        if (checks_left > 0) --checks_left;
+         b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+         b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+         pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+@@ -3243,9 +3245,22 @@
+     float sc = (w >= 1280u && h >= 720u) ? vk_res_scale() : 1.0f;
+     if (w > 1280u && h > 720u) sc *= vk_scene_scale();
+     u32 a = (u32)((float)w * sc + 0.5f), b = (u32)((float)h * sc + 0.5f);
+-    if (a > vk_max_dim() || b > vk_max_dim()) { a = w; b = h; }
++    if (a > vk_max_dim() || b > vk_max_dim()) {
++        static int told;
++        if (!told) { told = 1; VK_LOG("render scale: %ux%u at %.2f is past the device's %u limit, drawn unscaled\n", w, h, sc, vk_max_dim()); }
++        a = w; b = h;
++    }
+     *iw = a; *ih = b;
+ }
++/* No memory for a scaled target: a missing one is a black picture, so the next presented frame goes down a step. */
++static void vk_scale_backoff(u32 w, u32 h, u32 iw)
++{
++    if (iw <= w || s_scale_pending) return;
++    const float was = vk_res_scale();
++    s_res_scale = was * 0.75f > 1.0f ? was * 0.75f : 1.0f;
++    s_scale_pending = 1;
++    VK_LOG("render scale: no memory for a %ux%u target at %.2f, going down to %.2f\n", w, h, was, s_res_scale);
++}
+ 
+ static u32 vk_eng_alloc(void)
+ {
+@@ -3490,7 +3505,7 @@
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                         VK_IMAGE_ASPECT_COLOR_BIT)) {
+-        vk_destroy_image(&o->im); return 0;
++        vk_destroy_image(&o->im); vk_scale_backoff(w, h, iw); return 0;
+     }
+     o->kind = VK_ENG_COLOR; o->fmt = vf; o->bpp = bpp; o->w = w; o->h = h; o->iw = iw; o->ih = ih;
+     /* UNDEFINED -> GENERAL, then the guest's own bytes when the engine could
+@@ -3521,7 +3536,7 @@
+                         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                         VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                         s_vk.depth_aspect)) {
+-        vk_destroy_image(&o->im); return 0;
++        vk_destroy_image(&o->im); vk_scale_backoff(w, h, iw); return 0;
+     }
+     o->kind = VK_ENG_DEPTH; o->fmt = s_vk.depth_format; o->w = w; o->h = h; o->iw = iw; o->ih = ih;
+     /* Far plane, for the reason the display depth starts there. */
+@@ -3617,7 +3632,7 @@
+                 color ? (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                       : (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
+                 color ? VK_IMAGE_ASPECT_COLOR_BIT : s_vk.depth_aspect)) {
+-            vk_destroy_image(&o->im); memset(&o->im, 0, sizeof o->im); o->iw = o->ih = 0; continue;
++            vk_destroy_image(&o->im); memset(&o->im, 0, sizeof o->im); o->iw = o->ih = 0; vk_scale_backoff(o->w, o->h, iw); continue;
+         }
+         o->iw = iw; o->ih = ih;
+         if ((s_begin_reason = "render scale", vk_begin())) continue;

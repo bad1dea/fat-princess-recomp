@@ -17,6 +17,10 @@
 extern "C" void catchReturnFromMain(int status);
 extern "C" void fp_settings_startup(void);
 extern "C" void fp_apply_script_patches(void);
+extern "C" void fp_desktop_prepare(int* argc, char*** argv);
+#ifdef FP_DEBUG_MENU
+#include "ps5_profile.h"
+#endif
 
 namespace {
 const char* const kDir = "/data/fatprincess";
@@ -116,6 +120,7 @@ extern "C" void fp_desktop_prepare(int* argc, char*** argv) {
         }
         std::fclose(f);
     }
+    ps5_profile::start();   // FP_LOG_FILE, FP_PROF
 #endif
     // The constructors that load settings and build addons/patch.qrk (Fat Options, script patches) ran before this,
     // with no game folder known. Run them again now, as the iOS launcher does.

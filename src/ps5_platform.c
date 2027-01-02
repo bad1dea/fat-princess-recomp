@@ -449,3 +449,57 @@ pad_player_raw(int player, struct pad_reading *out)
                                true, state->last.timestamp_us};
    return true;
 }
+
+/* The TV refreshes at 59.94 Hz and the game's vblank is ours, so unsteered the two slide past each other once every 17 s,
+ * and while frames finish right at the edge of a refresh some miss it and the next one is shown for a single refresh. The
+ * driver hands over each finished frame here: measure how long after the last refresh that is, and give host_loop the
+ * correction that keeps it FLIP_PHASE_US in, with most of the refresh left for a late frame. */
+#define FLIP_PHASE_US 5000.0
+#define REFRESH_US (1e6 / 59.94)
+struct vblank_status { uint64_t count, process_time, rest[14]; };
+int sceVideoOutGetVblankStatus(int handle, struct vblank_status* status);
+uint64_t sceKernelGetProcessTime(void);
+static _Atomic int s_flip_off_us;      /* how far from FLIP_PHASE_US the frames finish, smoothed: + is late */
+static _Atomic int s_flip_measured;
+int fp_ps5_video_handle = -1;
+
+static double wrap_refresh(double us)
+{
+    while (us > REFRESH_US / 2) us -= REFRESH_US;
+    while (us < -REFRESH_US / 2) us += REFRESH_US;
+    return us;
+}
+
+static void measure_flip(int handle)
+{
+    static double off;
+    struct vblank_status v = {0};
+    if (sceVideoOutGetVblankStatus(handle, &v) != 0 || !v.process_time) return;
+    const double since = (double)(int64_t)(sceKernelGetProcessTime() - v.process_time);
+    if (since < 0 || since > 2 * REFRESH_US) return;
+    const double now = wrap_refresh(since - FLIP_PHASE_US);
+    off = s_flip_measured ? wrap_refresh(off + 0.2 * wrap_refresh(now - off)) : now;
+    s_flip_off_us = (int)off;
+    s_flip_measured = 1;
+}
+
+int fp_ps5_flip_off_us(void) { return s_flip_off_us; }
+
+/* Nanoseconds to add to the game's next vblank, which comes every `refreshes` of the TV's (2 with the 30 FPS limit): the
+ * difference in rate, and at most 50 us a refresh towards the right moment, so the speed never changes by more than 0.3%. */
+long long fp_ps5_vblank_steer_ns(int refreshes)
+{
+    if (!s_flip_measured) return 0;
+    double us = -0.02 * s_flip_off_us;
+    if (us > 50) us = 50;
+    if (us < -50) us = -50;
+    return (long long)((REFRESH_US - 1e6 / 60 + us) * 1000 * refreshes);
+}
+int __real_sceVideoOutSubmitFlip(int handle, int buffer, unsigned mode, long long argument);
+int __wrap_sceVideoOutSubmitFlip(int handle, int buffer, unsigned mode, long long argument);
+int __wrap_sceVideoOutSubmitFlip(int handle, int buffer, unsigned mode, long long argument)
+{
+    fp_ps5_video_handle = handle;
+    measure_flip(handle);
+    return __real_sceVideoOutSubmitFlip(handle, buffer, mode, argument);
+}

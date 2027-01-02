@@ -101,8 +101,8 @@ void transfer(ppu_context* ctx, bool push) {
     static std::atomic_uint wait_messages{0};
     static const char* wait_env = std::getenv("FP_QUEUE_SPIN_US");
     static const bool wait_trace = std::getenv("SPURS_QUEUE_WAIT_TRACE") != nullptr;   // once: a lookup per poll was half of this thread's time on Windows
-#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IOS)
-    constexpr long spin_default = 50;     // phones: a spinning wait is heat and battery
+#if defined(__ANDROID__) || defined(__PROSPERO__) || (defined(__APPLE__) && TARGET_OS_IOS)
+    constexpr long spin_default = 50;     // phones: a spinning wait is heat and battery; PS5: every yield is a 20 us system call
 #else
     constexpr long spin_default = 1000;
 #endif

@@ -124,6 +124,7 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-call-lookup.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-audio-buffer-kept.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-slow-round-log.diff
+        git apply --whitespace=nowarn ../../patches/ps3recomp-depth-size.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

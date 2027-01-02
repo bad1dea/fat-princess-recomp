@@ -92,6 +92,9 @@ extern "C" int rsx_vulkan_backend_display_hz(void);
 extern "C" void fp_pad_inject(unsigned mask, unsigned hold_ms);
 extern "C" void fp_console_set_source(int (*source)(char*, unsigned));
 extern "C" void sceNpTrophySetUnlockHook(void (*hook)(int, const char*, int, const unsigned char*, unsigned));
+#if defined(__PROSPERO__)
+extern "C" long long fp_ps5_vblank_steer_ns(int refreshes);   // ps5_platform.c: keeps frames clear of the TV's refresh
+#endif
 extern "C" void rsx_engine_pass_dump_request(const char* dir, unsigned passes);
 extern "C" void rsx_vulkan_backend_set_interp(int factor);
 extern "C" void rsx_vulkan_backend_set_overlay_anchor(int anchor);
@@ -588,15 +591,20 @@ extern "C" void fp_backend_present(void) {
         while(Clock::now()<target) {}
     }
     paced:
-#if defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__) && !defined(__PROSPERO__))
+#if defined(_WIN32) || defined(__PROSPERO__) || (defined(__linux__) && !defined(__ANDROID__))
     {
         // Even frames for the 30 FPS lock (steady_pace.h). FP_STEADY=0 turns it off.
         static const bool steady=!(std::getenv("FP_STEADY") && std::atoi(std::getenv("FP_STEADY"))==0) && !std::getenv("FP_PRESENT_LEAD_MS");
         static SteadyPace pace;
+#if defined(__PROSPERO__)
+        constexpr double frame_ms=1001./30.;   // two refreshes of a 59.94 Hz TV
+#else
+        constexpr double frame_ms=1000./30.;
+#endif
         if(just_resumed) pace.reset();
         if(steady && flip && flip!=last_flip && fp::settings_interp()<=1 && fp::settings_frame_lock()==30.f) {
             const double ready_ms=std::chrono::duration<double,std::milli>(ready-epoch).count();
-            const auto show=epoch+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double,std::milli>(pace.next(ready_ms,1000./30.)));
+            const auto show=epoch+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double,std::milli>(pace.next(ready_ms,frame_ms)));
 #if defined(_WIN32)
             const auto spin=std::chrono::microseconds(700);   // the shortest timed sleep overshoots by up to about half a millisecond
             const auto nap=std::chrono::duration_cast<std::chrono::microseconds>(show-spin-Clock::now()).count();
@@ -779,9 +787,12 @@ extern "C" void fp_backend_present(void) {
         }
         if(f10 && !f10_down) {
             static int dump_seq=0;
-            char dir[256];std::snprintf(dir,sizeof dir,"pass-dump-%ld-%02d",long(std::time(nullptr)),dump_seq++);
-            std::filesystem::create_directories(dir);
-            const std::string abs=std::filesystem::absolute(dir).string();
+            char name[64];std::snprintf(name,sizeof name,"pass-dump-%ld-%02d",long(std::time(nullptr)),dump_seq++);
+            // FP_PASS_DUMP_DIR: where to put it (a console title's own folder is read only)
+            const char* base=std::getenv("FP_PASS_DUMP_DIR");
+            std::filesystem::path dir=base?std::filesystem::path(base)/name:std::filesystem::path(name);std::error_code ec;
+            std::filesystem::create_directories(dir,ec);
+            const std::string abs=std::filesystem::absolute(dir,ec).string();
             rsx_engine_pass_dump_request(abs.c_str(),14);
             std::fprintf(stderr,"[fp-dump] capturing the next frame's passes into %s\n",abs.c_str());
         }
@@ -1184,6 +1195,10 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
             g_last_tick_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());
             pace_log('T');
             cellGcmTickVBlank(); cellGcmTickFlip(); next += tick;
+#if defined(__PROSPERO__)
+            static const bool steer=!(std::getenv("FP_STEER") && std::atoi(std::getenv("FP_STEER"))==0);
+            if(steer && (tick_hz==60. || tick_hz==30.)) next+=std::chrono::nanoseconds(fp_ps5_vblank_steer_ns(tick_hz==30.?2:1));
+#endif
         }
         }
         if (catchup >= 8) next = now + tick;

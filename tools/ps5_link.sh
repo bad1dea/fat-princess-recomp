@@ -50,7 +50,7 @@ stub libSceAgc vendor/ps5/sdk/stubs/agc_canary_link_stub.c
 stub libSceAgcDriver vendor/ps5/sdk/stubs/agc_driver_canary_link_stub.c
 
 # Bound names that a system module also names would be exported; keep them inside the title.
-printf '{\n    local:\n        isatty;\n        pathconf;\n};\n' > "$work/fp-local.map"
+printf '{\n    local:\n        isatty;\n        pathconf;\n        __wrap_clock_gettime;\n        __wrap_gettimeofday;\n        __wrap_sceVideoOutSubmitFlip;\n};\n' > "$work/fp-local.map"
 source "$vulkan/tools/radv-link.sh"
 radv_link_recipe "$vulkan" "$sdk" "$archive" || exit 2
 if grep -q " T ps5_localeconv$" <<<"$("$sdk/bin/llvm-nm" --defined-only "$sdk/target/lib/libps5platform.a" 2>/dev/null)" &&
@@ -58,7 +58,7 @@ if grep -q " T ps5_localeconv$" <<<"$("$sdk/bin/llvm-nm" --defined-only "$sdk/ta
     printf '{\n    local:\n        localeconv;\n};\n' > "$work/localeconv-local.map"
     radv_link_flags+=(--defsym=localeconv=ps5_localeconv --version-script "$work/localeconv-local.map")
 fi
-"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" --wrap=exit \
+"$sdk/bin/prospero-lld" "${radv_linker_script[@]}" --eh-frame-hdr "${radv_link_flags[@]}" --wrap=exit --wrap=clock_gettime --wrap=gettimeofday --wrap=__emutls_get_address --wrap=sceVideoOutSubmitFlip \
     --defsym=sbrk=fp_ps5_sbrk --defsym=timegm=fp_ps5_timegm --defsym=tmpfile=fp_ps5_tmpfile --defsym=___mb_cur_max=fp_ps5____mb_cur_max --defsym=isatty=fp_ps5_isatty --defsym=pathconf=fp_ps5_pathconf \
     --version-script "$native/app-symbols.map" --version-script "$work/fp-local.map" --exclude-libs=ALL \
     -e _start -o "$work/llvm-pie.elf" \
