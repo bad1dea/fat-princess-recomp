@@ -1236,6 +1236,7 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
 #include <unordered_set>
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
+#include <sys/resource.h>
 #include <pthread.h>
 #endif
 namespace {
@@ -1362,7 +1363,36 @@ void prof_mach_loop() {
     }
 }
 #endif
+#if defined(__APPLE__)
+// FP_ENERGY=1: what the system counted for this process since the last line, every 10 s: energy, clock cycles and instructions
+// (all cores, and the fast ones alone). Time on a core says little when the clock changes; these do not depend on it.
+void energy_loop() {
+    pthread_setname_np("energy log");
+    using Usage = int (*)(int, int, rusage_info_t*);
+    const auto usage = reinterpret_cast<Usage>(dlsym(RTLD_DEFAULT, "proc_pid_rusage"));
+    rusage_info_v6 a{}, b{};
+    if (!usage || usage(getpid(), RUSAGE_INFO_V6, reinterpret_cast<rusage_info_t*>(&a))) { std::fprintf(stderr, "[energy] not available\n"); return; }
+    auto t = std::chrono::steady_clock::now();
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(10));
+        if (usage(getpid(), RUSAGE_INFO_V6, reinterpret_cast<rusage_info_t*>(&b))) continue;
+        const auto now = std::chrono::steady_clock::now();
+        const double s = std::chrono::duration<double>(now - t).count();
+        std::fprintf(stderr, "[energy] watts=%.3f fast_watts=%.3f gcycles/s=%.3f fast_gcycles/s=%.3f ginstr/s=%.3f fast_ginstr/s=%.3f wakeups/s=%.0f\n",
+                     double(b.ri_energy_nj - a.ri_energy_nj) / 1e9 / s, double(b.ri_penergy_nj - a.ri_penergy_nj) / 1e9 / s,
+                     double(b.ri_cycles - a.ri_cycles) / 1e9 / s, double(b.ri_pcycles - a.ri_pcycles) / 1e9 / s,
+                     double(b.ri_instructions - a.ri_instructions) / 1e9 / s, double(b.ri_pinstructions - a.ri_pinstructions) / 1e9 / s,
+                     double(b.ri_interrupt_wkups - a.ri_interrupt_wkups) / s);
+        a = b; t = now;
+    }
+}
+#endif
 void prof_start() {
+#if defined(__APPLE__)
+    if (const char* e = std::getenv("FP_ENERGY"); e && *e == '1') {
+        static bool on; if (!on) { on = true; std::thread(energy_loop).detach(); }
+    }
+#endif
     const char* path = std::getenv("FP_PROF");
     if (!path || !*path || prof_samples) return;
     const char* slow = std::getenv("FP_PROF_SLOW");   // 0 = every frame (a whole match), written out less often
