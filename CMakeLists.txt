@@ -324,7 +324,7 @@ if(FP_BUILD_GAME)
   # Profile-guided optimisation: pgo/fp.proftext.tar.zst holds a profile recorded on Linux (menus, an AI match, the
   # zoomed-out map; tools/pgo_record.sh) in LLVM's text format, which no compiler version is tied to. It is converted
   # with the llvm-profdata beside this compiler and used by clang, clang-cl and the PS5's clang (one profile fits all:
-  # the lifted functions have C linkage, tools/lift_c_linkage.py). AppleClang reads no newer LLVM profiles: left out.
+  # the lifted functions have C linkage, tools/lift_c_linkage.py). AppleClang converts it with its own llvm-profdata (xcrun).
   # Measured on Leela, AI match: +6.7% normal view, +7% zoomed out. -DFP_PGO=OFF builds without it.
   option(FP_PGO "Use the recorded PGO profile (clang only)" ON)
   # pgo/ in this repository, or the copy CI unpacks with the lifted code (private/lift, the encrypted fp-lift bundle).
@@ -332,9 +332,17 @@ if(FP_BUILD_GAME)
   if(NOT EXISTS "${FP_PGO_ARCHIVE}")
     set(FP_PGO_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/private/lift/fp.proftext.tar.zst")
   endif()
-  if(FP_PGO AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND EXISTS "${FP_PGO_ARCHIVE}")
+  if(FP_PGO AND CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$" AND EXISTS "${FP_PGO_ARCHIVE}")
     get_filename_component(FP_CC_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
     string(REGEX MATCH "^[0-9]+" FP_CC_MAJOR "${CMAKE_CXX_COMPILER_VERSION}")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
+      # Only Apple's own tool writes a format this compiler is sure to read; a Homebrew LLVM in PATH may be newer.
+      execute_process(COMMAND xcrun --find llvm-profdata OUTPUT_VARIABLE FP_XCRUN_PROFDATA
+                      OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+      if(FP_XCRUN_PROFDATA)
+        set(FP_LLVM_PROFDATA "${FP_XCRUN_PROFDATA}")
+      endif()
+    endif()
     find_program(FP_LLVM_PROFDATA NAMES llvm-profdata llvm-profdata-${FP_CC_MAJOR}
                  HINTS "${FP_CC_DIR}" "${FP_CC_DIR}/../bin" "/usr/lib/llvm-${FP_CC_MAJOR}/bin" NO_CACHE)
     if(FP_LLVM_PROFDATA)
