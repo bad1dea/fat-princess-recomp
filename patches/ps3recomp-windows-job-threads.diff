@@ -1,0 +1,94 @@
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -538,7 +538,6 @@
+ /* Each SPU task needs a cleared 256 KB local store. The task is loaded straight into the context it runs on, so that is one
+  * clear per task; a separate buffer meant a second clear and a copy in and out, about 1 GB/s in a full match. Each pool
+  * worker keeps its context: taking it from the allocator every time made the system drop and re-fault its pages. */
+-#ifndef _WIN32
+ static int spu_pool_enabled(void);
+ static _Thread_local spu_context* t_ctx_kept;
+ static spu_context* spu_ctx_take(void)
+@@ -553,10 +552,6 @@
+ {
+     if (c && !t_ctx_kept && spu_pool_enabled()) t_ctx_kept = c; else free(c);
+ }
+-#else
+-static spu_context* spu_ctx_take(void) { return (spu_context*)calloc(1, sizeof(spu_context)); }
+-static void spu_ctx_give(spu_context* c) { free(c); }
+-#endif
+ static void spu_async_run_inner(spu_async_job* j);
+ static void spu_async_run(spu_async_job* j)
+ {
+@@ -939,19 +934,49 @@
+     free(j);
+ }
+ 
++static int spu_pool_enabled(void) { static int on = -1; if (on < 0) { const char* e = getenv("FP_SPU_THREAD_POOL"); on = !e || e[0] != '0'; } return on; }
+ #ifdef _WIN32
++/* Finished workers wait for the next job, as on the other systems (see below). A thread per task, about fifty a second in a
++ * match, cost its creation and exit and the page faults of a fresh stack and context. */
++static SRWLOCK s_pool_lock = SRWLOCK_INIT;
++static CONDITION_VARIABLE s_pool_wake = CONDITION_VARIABLE_INIT;
++static spu_async_job* s_pool_queue[64];
++static unsigned s_pool_head, s_pool_tail, s_pool_idle;
+ static DWORD WINAPI spu_async_thread(LPVOID p) {
+     /* Reserve handler headroom so a stack overflow in lifted SPU code (e.g. a
+      * runaway brsl recursion) can actually reach the STACKOVERFLOW reporter
+      * instead of killing the process silently with 0x80000001. */
+     { ULONG g = 256 * 1024; SetThreadStackGuarantee(&g); }
+-    spu_async_run((spu_async_job*)p);
+-    /* Nothing on this stack may stay in the lock-line reserver set. */
+-    { ULONG_PTR lo, hi; GetCurrentThreadStackLimits(&lo, &hi);
+-      extern void spu_coh_forget_range(uintptr_t, uintptr_t);
+-      spu_coh_forget_range((uintptr_t)lo, (uintptr_t)hi);
+-      spu_mfc_forget_range((uintptr_t)lo, (uintptr_t)hi); }
+-    return 0;
++    ULONG_PTR lo, hi; GetCurrentThreadStackLimits(&lo, &hi);
++    spu_async_job* j = (spu_async_job*)p;
++    for (;;) {
++        spu_async_run(j);
++        /* Nothing on this stack may stay in the lock-line reserver set. */
++        extern void spu_coh_forget_range(uintptr_t, uintptr_t);
++        spu_coh_forget_range((uintptr_t)lo, (uintptr_t)hi);
++        spu_mfc_forget_range((uintptr_t)lo, (uintptr_t)hi);
++        if (!spu_pool_enabled()) return 0;
++        AcquireSRWLockExclusive(&s_pool_lock);
++        s_pool_idle++;
++        while (s_pool_head == s_pool_tail) SleepConditionVariableSRW(&s_pool_wake, &s_pool_lock, INFINITE, 0);
++        j = s_pool_queue[s_pool_head++ % 64];
++        s_pool_idle--;
++        ReleaseSRWLockExclusive(&s_pool_lock);
++    }
++}
++/* Returns 1 when an idle worker took the job. */
++static int spu_pool_submit(spu_async_job* j)
++{
++    if (!spu_pool_enabled()) return 0;
++    int taken = 0;
++    AcquireSRWLockExclusive(&s_pool_lock);
++    if (s_pool_idle > s_pool_tail - s_pool_head && s_pool_tail - s_pool_head < 64) {
++        s_pool_queue[s_pool_tail++ % 64] = j;
++        taken = 1;
++    }
++    ReleaseSRWLockExclusive(&s_pool_lock);
++    if (taken) WakeConditionVariable(&s_pool_wake);
++    return taken;
+ }
+ #else
+ /* Task dispatch used to pthread_create a thread with a 256 MB stack for every SPU task, on the guest
+@@ -962,7 +987,6 @@
+ static pthread_cond_t s_pool_cv = PTHREAD_COND_INITIALIZER;
+ static spu_async_job* s_pool_queue[64];
+ static unsigned s_pool_head, s_pool_tail, s_pool_idle;
+-static int spu_pool_enabled(void) { static int on = -1; if (on < 0) { const char* e = getenv("FP_SPU_THREAD_POOL"); on = !e || e[0] != '0'; } return on; }
+ static void* spu_async_thread(void* p)
+ {
+     spu_async_job* j = (spu_async_job*)p;
+@@ -1659,6 +1683,7 @@
+      * chains are deep host call chains with fat lifted frames -- a 1MB stack
+      * blew the guard page (STATUS_GUARD_PAGE_VIOLATION 0x80000001, silent
+      * process death) the moment the real decode path first executed. */
++    if (spu_pool_submit(j)) return 1;
+     HANDLE th = CreateThread(NULL, 256u << 20, spu_async_thread, j,
+                              STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+     if (!th) { free(j); return 0; }
