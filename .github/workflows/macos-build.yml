@@ -9,6 +9,10 @@ on:
         description: "Build for Intel Macs, with the libraries it needs in the artifact"
         type: boolean
         default: false
+      dev:
+        description: "Dev build: with the DEBUG tab and the test hooks, identifies to the server as a dev build (d-), for our own machines only"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["src/**", "CMakeLists.txt", "patches/**", "encrypted/**", ".github/**"]
@@ -46,7 +50,7 @@ jobs:
       - name: Configure
         run: |
           cmake -S . -B build/mac -G Ninja -DCMAKE_BUILD_TYPE=Release -DFP_BUILD_GAME=ON -DFP_X86_V3=${{ inputs.intel && 'ON' || 'OFF' }} -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
-            -DFP_DEFAULT_SERVER="${{ secrets.FP_SERVER }}" -DFP_DEFAULT_JOIN_URL="${{ secrets.FP_JOIN_URL }}" -DFP_DEBUG_MENU=OFF -DFP_RELEASE_SECRET="${{ secrets.FP_BUILD_SECRET }}" \
+            -DFP_DEFAULT_SERVER="${{ secrets.FP_SERVER }}" -DFP_DEFAULT_JOIN_URL="${{ secrets.FP_JOIN_URL }}" -DFP_DEBUG_MENU=${{ inputs.dev && 'ON' || 'OFF' }} -DFP_RELEASE_SECRET="${{ inputs.dev && '' || secrets.FP_BUILD_SECRET }}" -DFP_DEV_SECRET="${{ inputs.dev && secrets.FP_DEV_SECRET || '' }}" \
             -DSPU_DIR="$PWD/private/lift/spu" -DFP_OVERLAY_DIR="$PWD/private/lift/overlays"
       - name: Build
         run: |
