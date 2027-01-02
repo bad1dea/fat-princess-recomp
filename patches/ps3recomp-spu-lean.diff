@@ -1,0 +1,109 @@
+--- a/runtime/spu/spu_dma.h
++++ b/runtime/spu/spu_dma.h
+@@ -728,7 +728,10 @@
+          * (0x40003000-0x40005000) or carry the 0xC708C708 poison? This host-side
+          * memcpy bypasses vm_write32/AWATCH, so it's the prime suspect for the
+          * garbage fn-ptr fields that cause the 0xC708C708 vcall crash. */
+-        { uint32_t e = (uint32_t)ea;
++        /* SPU_POISON_CHECK=1. It reads every word of every PUT, so it is off by default. */
++        { static int s_pc = -1; if (s_pc < 0) s_pc = getenv("SPU_POISON_CHECK") ? 1 : 0;
++          if (s_pc) {
++          uint32_t e = (uint32_t)ea;
+           int hitregion = (e < 0x40005000u && e + size > 0x40003000u);
+           int haspoison = 0;
+           for (uint32_t o = 0; o + 4 <= size; o += 4) {
+@@ -740,7 +743,7 @@
+               if (_n++ < 12)
+                   fprintf(stderr, "[POISON-DMA] img%u PUT ea=0x%08X size=0x%X lsa=0x%X hitregion=%d haspoison=%d\n",
+                           spu->image_id, e, size, lsa, hitregion, haspoison);
+-          } }
++          } } }
+     }
+ 
+     return 0;
+@@ -1223,17 +1226,20 @@
+      * pages on demand the counter never advanced and a spinning job simply hung
+      * the chain walker instead. Count repeats whether or not the transfer
+      * succeeds, and halt at a known pc rather than hanging silently. */
++    /* Off unless SPU_DMA_REPEAT_LIMIT is set: every SPU thread wrote these shared words on every transfer, which
++     * bounced their cache line between the cores. */
+     { static uint32_t s_last_ea, s_last_lsa, s_rep;
+-      static uint32_t s_limit = 0;
+-      if (!s_limit) { const char* e = getenv("SPU_DMA_REPEAT_LIMIT");
+-                      s_limit = e ? (uint32_t)strtoul(e, 0, 0) : 256u; }
+-      if ((uint32_t)ea == s_last_ea && lsa == s_last_lsa) {
++      static int64_t s_limit = -1;
++      if (s_limit < 0) { const char* e = getenv("SPU_DMA_REPEAT_LIMIT");
++                         s_limit = e ? (int64_t)strtoul(e, 0, 0) : 0; }
++      if (!s_limit) { /* off */ }
++      else if ((uint32_t)ea == s_last_ea && lsa == s_last_lsa) {
+           if (++s_rep >= s_limit) {
+               s_rep = 0;   /* re-arm: the chain may run this job again */
+               extern void spu_halt(spu_context*);
+               fprintf(stderr, "[spu-dma] img=%d pc=0x%05X: %u identical "
+                       "transfers to ea=0x%08X -- halting the SPU\n",
+-                      spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK, s_limit,
++                      spu->image_id, (uint32_t)spu->pc & SPU_LS_MASK, (unsigned)s_limit,
+                       (uint32_t)ea);
+               fflush(stderr);
+               spu_halt(spu);
+@@ -1420,7 +1426,7 @@
+                     cmd, lsa, (unsigned long long)ea, size, tag);
+         } else if (_pn == 96)
+             fprintf(stderr, "[spurs-pm] DMA trace suppressed from here\n");
+-        _pn++;
++        if (_pn <= 96) _pn++;   /* no shared write once the trace is over */
+     }
+ 
+     /* Execute the transfer.
+@@ -1433,7 +1439,7 @@
+          * they are easy to miss entirely while diagnosing a pipeline that
+          * never fills. Always report the issue: the DESTINATION lsa is the
+          * value the whole transfer hangs on. */
+-        { static int _l = 0; if (_l++ < 32)
++        { static int _l = 0; if (_l < 32 && _l++ < 32)
+             fprintf(stderr, "[mfc-list] ISSUE img=%d cmd=0x%02X dest_lsa=0x%05X "
+                     "list\n0x%05X size=0x%X (%u elems) tag=%u\n",
+                     spu->image_id, cmd, lsa, (uint32_t)ea & SPU_LS_MASK,
+--- a/runtime/spu/spu_drain.c
++++ b/runtime/spu/spu_drain.c
+@@ -58,8 +58,30 @@
+     return k;
+ }
+ 
++/* 1 when any of the traces in spu_task_launch_check is asked for. It runs at every trampoline step, so the usual case
++ * tests this one value instead of each trace's own. */
++static int s_step_diag = -1;
++static int step_diag_resolve(void)
++{
++    static const char* const names[] = { "SPU_HOPHIST", "SPU_NO_LS0_END", "SPU_EXITTRACE", "SPU_STEPTRACE", "SPU_JOBDRAIN",
++                                         "SPURS_PM_FLOW", "SPURS_PM_FLOW_ALL" };
++    int on = 0;
++    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) if (getenv(names[i])) on = 1;
++    if (!on) g_spu_hop_hist = 0;
++    return s_step_diag = on;
++}
++static void spu_task_launch_check_diag(spu_context* ctx, void* fn);
+ void spu_task_launch_check(spu_context* ctx, void* fn)
+ {
++    const int diag = s_step_diag < 0 ? step_diag_resolve() : s_step_diag;
++    /* The full path also handles the one thing that matters here: a job that branched to LS 0 is complete. */
++    if (__builtin_expect(diag || (ctx->pc & SPU_LS_MASK) == 0, 0)) { spu_task_launch_check_diag(ctx, fn); return; }
++    extern void spu_check_stack_reset(spu_context*, void (*)(spu_context*));
++    spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);
++    ctx->steps++;
++}
++static void spu_task_launch_check_diag(spu_context* ctx, void* fn)
++{
+     if (__builtin_expect(g_spu_hop_hist < 0, 0)) g_spu_hop_hist = getenv("SPU_HOPHIST") ? 1 : 0;
+     if (__builtin_expect(g_spu_hop_hist, 0)) t_recent[t_recent_n++ & 31] = (uint32_t)ctx->pc & SPU_LS_MASK;
+     extern void spu_check_stack_reset(spu_context*, void (*)(spu_context*));
+@@ -349,6 +371,8 @@
+     enum { RING = 24 };
+     static uint32_t s_ring[RING];
+     static uint32_t s_n;
++    /* Only near the limit: every SPU thread writing this shared ring at every call bounced its cache line. */
++    if (ctx->host_depth + 2u * RING < s_max) return;
+     s_ring[s_n % RING] = ((uint32_t)ctx->pc & SPU_LS_MASK);
+     s_n++;
+ 

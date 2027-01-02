@@ -1,6 +1,6 @@
 --- a/runtime/syscalls/sys_timer.c
 +++ b/runtime/syscalls/sys_timer.c
-@@ -135,6 +135,31 @@
+@@ -135,6 +135,36 @@
  }
  
  
@@ -24,6 +24,11 @@
 +        }
 +        n = k;
 +    }
++    if (!n) return usec;
++    /* PS3_USLEEP_AB=<seconds>: on in every other stretch of that length by the clock, to compare the two in one run. */
++    static int ab = -1;
++    if (ab < 0) { const char* e = getenv("PS3_USLEEP_AB"); ab = e ? atoi(e) : 0; if (ab < 0) ab = 0; }
++    if (ab && ((time(NULL) / ab) & 1)) return usec;
 +    for (int i = 0; i < n; i++)
 +        if (site[i] == lr && usec < least[i]) return least[i];
 +    return usec;
@@ -32,7 +37,7 @@
  #ifdef _WIN32
  #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
  #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-@@ -169,6 +194,7 @@
+@@ -169,6 +199,7 @@
  int64_t sys_timer_usleep(ppu_context* ctx)
  {
      uint64_t usec = usleep_poll_cap((uint32_t)ctx->lr, LV2_ARG_U64(ctx, 0));
