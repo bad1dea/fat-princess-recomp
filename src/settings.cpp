@@ -779,11 +779,20 @@ void apply_item(const char* id) {
 
 // Values the runtime reads from the environment at start-up. A variable already set by the user wins.
 void export_environment() {
+    // Phones and consoles come here twice: from the constructor with the defaults, then with the player's settings file.
+    // What the first pass set is taken back, or the defaults would count as set by the user and win over the file.
+    static std::vector<std::pair<std::string, std::string>> exported;
+    for (const auto& [name, value] : exported) if (const char* e = std::getenv(name.c_str())) if (value == e) clear_env(name.c_str());
+    exported.clear();
+    auto set = [](const char* name, const std::string& value) {
+        if (std::getenv(name)) return;
 #ifdef _WIN32
-    auto set = [](const char* name, const std::string& value) { if (!std::getenv(name)) _putenv_s(name, value.c_str()); };
+        _putenv_s(name, value.c_str());
 #else
-    auto set = [](const char* name, const std::string& value) { ::setenv(name, value.c_str(), 0); };
+        ::setenv(name, value.c_str(), 1);
 #endif
+        exported.emplace_back(name, value);
+    };
     // Host output size is live. Keep the guest in its default 720p mode;
     // an explicit PS3_VIDEO_RES override remains available for diagnostics.
     if (Item* u = find("upscaler")) if (u->value == "FSR 1.0") set("RSX_UPSCALER", "fsr");
