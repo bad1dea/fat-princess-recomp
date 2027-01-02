@@ -176,8 +176,12 @@ struct FontTexture {
     std::string texels;                                // as shipped
     std::vector<size_t> samples;                       // blocks of lettering that tell this font from anything else
     std::set<size_t> cells;                            // blocks that hold button pictures
-    std::map<size_t, std::array<uint8_t, 16>> wanted;  // those blocks as they should be now
-    std::map<size_t, std::array<uint8_t, 16>> before;  // and as they were painted until the last change
+    // The picture blocks in order of place, neighbours joined into runs, each run's bytes one after the other: checked
+    // several times a second, so a run is one comparison instead of a walk through a tree.
+    struct Run { size_t at, from, bytes; };
+    std::vector<Run> runs;
+    std::string wanted;                                // those blocks as they should be now
+    std::string before;                                // and as they were painted until the last change
     std::set<uint8_t*> places;
     bool holds(const uint8_t* at) const {
         for (size_t o : samples) if (std::memcmp(at + o, texels.data() + o, 16) != 0) return false;
@@ -188,14 +192,16 @@ struct FontTexture {
     bool paint(uint8_t* at) const {
         if (!holds(at)) return false;
         bool stale = false;
-        for (const auto& b : wanted) {
-            const uint8_t* now = at + b.first;
-            if (std::memcmp(now, b.second.data(), 16) == 0) continue;
+        for (const Run& r : runs) {
+            if (std::memcmp(at + r.at, &wanted[r.from], r.bytes) == 0) continue;
             stale = true;
-            const auto old = before.find(b.first);
-            if (std::memcmp(now, texels.data() + b.first, 16) != 0 && (old == before.end() || std::memcmp(now, old->second.data(), 16) != 0)) return false;
+            for (size_t o = 0; o < r.bytes; o += 16) {
+                const uint8_t* now = at + r.at + o;
+                if (std::memcmp(now, &wanted[r.from + o], 16) != 0 && std::memcmp(now, texels.data() + r.at + o, 16) != 0 &&
+                    (before.empty() || std::memcmp(now, &before[r.from + o], 16) != 0)) return false;
+            }
         }
-        if (stale) for (const auto& b : wanted) std::memcpy(at + b.first, b.second.data(), 16);
+        if (stale) for (const Run& r : runs) std::memcpy(at + r.at, &wanted[r.from], r.bytes);
         return true;
     }
 };
@@ -230,6 +236,11 @@ std::vector<FontTexture>& fonts() {
                 if (kinds.size() > 9 && !f.cells.count(o)) lettering.push_back(o);
             }
             for (size_t i = 0; i < 32 && lettering.size() >= 32; ++i) f.samples.push_back(lettering[i * lettering.size() / 32]);
+            size_t from = 0;
+            for (size_t o : f.cells) {
+                if (!f.runs.empty() && f.runs.back().at + f.runs.back().bytes == o) f.runs.back().bytes += 16; else f.runs.push_back({o, from, 16});
+                from += 16;
+            }
             if (!f.samples.empty() && !f.cells.empty()) out.push_back(std::move(f));
         }
         return out;
@@ -310,8 +321,9 @@ void button_icons_frame() {
             for (auto& f : fonts()) {
                 f.before.swap(f.wanted);
                 f.wanted.clear();
-                for (size_t o : f.cells) std::memcpy(f.wanted[o].data(), f.texels.data() + o, 16);
-                for (const auto& b : button_icon_blocks(f.name, now)) f.wanted[b.offset] = b.data;
+                for (const FontTexture::Run& r : f.runs) f.wanted.append(f.texels, r.at, r.bytes);
+                for (const auto& b : button_icon_blocks(f.name, now))
+                    for (const FontTexture::Run& r : f.runs) if (b.offset >= r.at && b.offset < r.at + r.bytes) std::memcpy(&f.wanted[r.from + (b.offset - r.at)], b.data.data(), 16);
             }
             static const char* const names[] = {"PlayStation", "Xbox", "Nintendo", "keyboard"};
             std::fprintf(stderr, "[fp-icons] button pictures: %s\n", names[int(now.style)]);

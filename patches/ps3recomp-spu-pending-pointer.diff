@@ -1,0 +1,82 @@
+--- a/runtime/spu/spu_context.h
++++ b/runtime/spu/spu_context.h
+@@ -189,8 +189,11 @@
+      *
+      * A context memset without spu_context_init would leave this NULL.
+      * spurs_policy.c memsets and calls the init immediately after; keep it so. */
+-    SPU_ALIGN16 uint8_t ls_store[SPU_LS_SIZE];
+-    uint8_t* ls;
++    uint8_t* ls;                         /* the store itself is the last member: the fields here stay within reach of
++                                          * a single load or store instruction on ARM */
++    /* Pending cross-function transfer target; NULL when none. Every lifted function sets or tests it. It was
++     * thread-local, which costs a function call per access on Apple and Android. */
++    void (*trampoline_fn)(struct spu_context*);
+ 
+     /* Program counter (local store address, 0-0x3FFFF) */
+     uint32_t pc;
+@@ -401,6 +404,8 @@
+     /* This context's private MFC engine once looked up (spu_channels.c); cleared by spu_mfc_release. Lets the
+      * hot channel path skip the registry lock, and a job's release no longer invalidates other threads' hints. */
+     void* mfc_hint;
++
++    SPU_ALIGN16 uint8_t ls_store[SPU_LS_SIZE];
+ } spu_context;
+ 
+ /* Reserved LS addresses (inside the kernel area, below the 0xA00 policy-module
+@@ -445,9 +450,7 @@
+ /* The same without touching ls_store, for a caller that has filled it or is about to. */
+ static inline void spu_context_init_keep_ls(spu_context* ctx, uint32_t spu_id)
+ {
+-    const size_t tail = offsetof(spu_context, ls);
+-    memset(ctx->gpr, 0, sizeof ctx->gpr);
+-    memset((uint8_t*)ctx + tail, 0, sizeof(*ctx) - tail);
++    memset(ctx, 0, offsetof(spu_context, ls_store));   /* ls_store is the last member */
+     ctx->ls     = ctx->ls_store;
+     ctx->spu_id = spu_id;
+     ctx->status = SPU_STATUS_STOPPED;
+@@ -819,9 +822,8 @@
+  * function in the active image and runs it. Referenced by SPU_RET/SPU_DRAIN. */
+ void spu_indirect_branch(spu_context* ctx);
+ 
+-/* Pending cross-function transfer target; NULL when none. Thread-local: each
+- * spu_context is pinned to one host thread for its lifetime. */
+-extern SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*);
++/* The name the lifted code uses for the pending transfer: it lives in the context every function is given as `ctx`. */
++#define g_spu_trampoline_fn (ctx->trampoline_fn)
+ 
+ /* Ring of the last PCs this SPU thread executed, for the unlifted-branch
+  * report. The dispatcher records indirect branches; SPU_DRAIN records every
+@@ -854,7 +856,13 @@
+                           void (*tf)(spu_context*)))(spu_context*);
+ 
+ /* Drain a translated call up to its explicit architectural return PC. */
+-void spu_drain_call(spu_context* ctx, uint32_t return_pc);
++void spu_drain_call_slow(spu_context* ctx, uint32_t return_pc);
++/* Most calls simply came back: nothing pending and the pc already at the return address. */
++static inline void spu_drain_call(spu_context* ctx, uint32_t return_pc)
++{
++    if (__builtin_expect(!ctx->trampoline_fn && ((ctx->pc ^ return_pc) & SPU_LS_MASK) == 0 && ctx->host_depth < 512u, 1)) { ctx->drain_ret_pc = 0; return; }
++    spu_drain_call_slow(ctx, return_pc);
++}
+ /* SPU_PCHIST=1: bucket SPU execution by the GPU module's own symbols.
+  *
+  * SPU_VRAMPC showed 3.7M VRAM writes from Host2Local_Body and ZERO from
+--- a/runtime/spu/spu_drain.c
++++ b/runtime/spu/spu_drain.c
+@@ -18,7 +18,6 @@
+ } spu_irq_frame;
+ 
+ /* Pending cross-function transfer target for this host thread's SPU context. */
+-SPU_THREAD_LOCAL void (*g_spu_trampoline_fn)(spu_context*) = 0;
+ SPU_THREAD_LOCAL uint32_t g_spu_pch[8];
+ SPU_THREAD_LOCAL unsigned g_spu_pch_n;
+ int g_spu_hop_hist = -1;   /* resolved at the first hop */
+@@ -423,7 +422,7 @@
+ typedef void (*spu_drain_fn)(spu_context*);
+ extern spu_drain_fn spu_lookup(uint32_t addr, int image_id);
+ 
+-void spu_drain_call(spu_context* ctx, uint32_t return_pc)
++void spu_drain_call_slow(spu_context* ctx, uint32_t return_pc)
+ {
+     spu_depth_guard(ctx);
+     /* The frame an interrupt taken in THIS loop returns to. It stays armed

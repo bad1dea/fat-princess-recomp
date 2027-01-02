@@ -1,0 +1,421 @@
+--- a/libs/video/cellGcmSys.c
++++ b/libs/video/cellGcmSys.c
+@@ -30,6 +30,12 @@
+ #else
+ #include <time.h>
+ #endif
++/* getenv walks the whole environment; these are asked thousands of times a second, and nothing changes them after the
++ * start. One pointer, so a second thread sees either the sentinel or the answer. */
++#ifndef PS3_ENV_ONCE
++#define PS3_ENV_ONCE(name) __extension__({ static const char* volatile env_; static char env_unread_; const char* e_ = env_; \
++    if (!e_) { e_ = getenv(name); env_ = e_ ? e_ : &env_unread_; } else if (e_ == &env_unread_) e_ = NULL; e_; })
++#endif
+ 
+ /* ---------------------------------------------------------------------------
+  * Timestamp helpers (same pattern as sys_timer)
+@@ -631,7 +637,7 @@
+ void cellGcmResetFlipStatus(void)
+ {
+     { static int n = 0;
+-      if (getenv("FLIP_DBG") && n++ < 12)
++      if (PS3_ENV_ONCE("FLIP_DBG") && n++ < 12)
+           fprintf(stderr, "[FLIP] ResetFlipStatus%c", 10); }
+     s_flip_status = CELL_GCM_FLIP_STATUS_WAITING;
+ }
+@@ -647,7 +653,7 @@
+      * every wait-for-flip loop exit on its first poll, so titles ran
+      * completely unpaced (wave: 95 fps with a fixed-dt simulation). */
+     { static int n = 0;
+-      if (getenv("FLIP_DBG") && n++ < 24)
++      if (PS3_ENV_ONCE("FLIP_DBG") && n++ < 24)
+           fprintf(stderr, "[FLIP] GetFlipStatus -> %u (0=DONE 1=WAITING)%c",
+                   s_flip_status, 10); }
+     return s_flip_status;
+@@ -1582,7 +1588,7 @@
+ void cellGcm_rsx_process_fifo(void)
+ {
+     AcquireSRWLockExclusive(&s_gcm_fifo_lock);
+-    const char* barrier = getenv("GCM_PRESENT_BARRIER");
++    const char* barrier = PS3_ENV_ONCE("GCM_PRESENT_BARRIER");
+     if (!s_flip_pending || !barrier || !strcmp(barrier,"0"))
+         gcm_rsx_process_fifo_unlocked();
+     ReleaseSRWLockExclusive(&s_gcm_fifo_lock);
+@@ -1832,7 +1838,7 @@
+              * "Command Buffer Overflow" forever. Past the threshold keep
+              * draining -- the intermediate presents are frames we are too far
+              * behind to show anyway. No-op for a title that is keeping up. */
+-            const char* present_barrier = getenv("GCM_PRESENT_BARRIER");
++            const char* present_barrier = PS3_ENV_ONCE("GCM_PRESENT_BARRIER");
+             const int hold_scanout = present_barrier && strcmp(present_barrier,"0");
+             /* An opted-in host promises to consume each pending image. Never
+              * execute next-frame writes before it has presented this flip,
+@@ -2497,7 +2503,7 @@
+           }
+       } }
+ 
+-    { static int _n=0; if (getenv("FLIP_DBG") && _n++ < 20)
++    { static int _n=0; if (PS3_ENV_ONCE("FLIP_DBG") && _n++ < 20)
+         fprintf(stderr, "[FLIP] SetFlipCommand(buf=%u) set=%d\n",
+                 bufferId, bufferId < CELL_GCM_MAX_DISPLAY_BUFFER_NUM ? s_display_buffer_set[bufferId] : -1); }
+     if (bufferId >= CELL_GCM_MAX_DISPLAY_BUFFER_NUM)
+--- a/libs/video/rsx_draw_engine.c
++++ b/libs/video/rsx_draw_engine.c
+@@ -1796,22 +1796,28 @@
+ static u64 vc_key_addr(const rsx_vertex_layout_plan* layout, int allow_remap)
+ {
+     const rsx_vertex_fetch_plan* plan = &dc.fetch_plan;
+-    XXH3_state_t st;
+-    XXH3_64bits_reset(&st);
+-    XXH3_64bits_update(&st, layout, sizeof *layout);
+-    XXH3_64bits_update(&st, &allow_remap, sizeof allow_remap);
+-    XXH3_64bits_update(&st, &plan->base_offset, sizeof plan->base_offset);
++    /* Collected first and hashed in one call: two dozen pieces of a few bytes each cost more in the hash's bookkeeping
++     * than in hashing. The value is the same as piece by piece. */
++    u8 buf[3072]; size_t len = 0;
++    XXH3_state_t st; int streamed = 0;
++#define VC_ADD(p, n) do { const size_t n_ = (n); \
++        if (!streamed && n_ <= sizeof buf - len) { memcpy(buf + len, (p), n_); len += n_; } \
++        else { if (!streamed) { XXH3_64bits_reset(&st); XXH3_64bits_update(&st, buf, len); streamed = 1; } \
++               XXH3_64bits_update(&st, (p), n_); } } while (0)
++    VC_ADD(layout, sizeof *layout);
++    VC_ADD(&allow_remap, sizeof allow_remap);
++    VC_ADD(&plan->base_offset, sizeof plan->base_offset);
+     for (u32 slot = 0; slot < layout->count; slot++) {
+         const rsx_vertex_fetch_attr* a = &plan->attr[layout->attrs[slot]];
+         if (a->desc.type && a->desc.size && a->desc.frequency > 1) return 0;   /* instanced: not cached */
+-        XXH3_64bits_update(&st, &a->desc, sizeof a->desc);
+-        XXH3_64bits_update(&st, &a->elem_size, sizeof a->elem_size);
+-        XXH3_64bits_update(&st, &a->stride, sizeof a->stride);
+-        XXH3_64bits_update(&st, a->default_value, sizeof a->default_value);
+-    }
+-    XXH3_64bits_update(&st, &dc.n_arr, sizeof dc.n_arr);
+-    XXH3_64bits_update(&st, dc.arr, dc.n_arr * sizeof dc.arr[0]);
+-    XXH3_64bits_update(&st, &dc.n_idx, sizeof dc.n_idx);
++        VC_ADD(&a->desc, sizeof a->desc);
++        VC_ADD(&a->elem_size, sizeof a->elem_size);
++        VC_ADD(&a->stride, sizeof a->stride);
++        VC_ADD(a->default_value, sizeof a->default_value);
++    }
++    VC_ADD(&dc.n_arr, sizeof dc.n_arr);
++    VC_ADD(dc.arr, dc.n_arr * sizeof dc.arr[0]);
++    VC_ADD(&dc.n_idx, sizeof dc.n_idx);
+     if (dc.n_idx) {
+         u32 hdr[6];
+         rsx_dsp_index_array ia;
+@@ -1820,10 +1826,11 @@
+         hdr[1] = ia.offset; hdr[2] = ia.location; hdr[3] = ia.is_u32;
+         hdr[4] = (u32)rsx_dsp_restart_index_enabled(&g.rsx, ia.is_u32);
+         hdr[5] = rsx_dsp_restart_index(&g.rsx);
+-        XXH3_64bits_update(&st, hdr, sizeof hdr);
+-        XXH3_64bits_update(&st, dc.idx, dc.n_idx * sizeof dc.idx[0]);
++        VC_ADD(hdr, sizeof hdr);
++        VC_ADD(dc.idx, dc.n_idx * sizeof dc.idx[0]);
+     }
+-    const u64 k = XXH3_64bits_digest(&st);
++    const u64 k = streamed ? XXH3_64bits_digest(&st) : XXH3_64bits(buf, len);
++#undef VC_ADD
+     return k ? k : 1;
+ }
+ 
+@@ -2988,8 +2995,10 @@
+     }
+     /* only the constants the program can read (eng_vertex_layout); the rest of vp_cb is never read */
+     const u32 vp_used = (g_vp_const_count < RSX_DSP_NUM_CONSTANTS ? g_vp_const_count : RSX_DSP_NUM_CONSTANTS) * 16u;
+-    memcpy(g.vp_cb, g.rsx.constants, vp_used);
+-    memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
++    if (!g.be->bind_vs_constant_parts) {
++        memcpy(g.vp_cb, g.rsx.constants, vp_used);
++        memcpy(g.vp_cb + RSX_DSP_NUM_CONSTANTS * 16u, xf, sizeof xf);
++    }
+ 
+     /* The buffered fragment constants, then fp_alpha: the layout
+      * rsx_fp_decompile_buffered_ex compiled the shader against. */
+@@ -3026,8 +3035,12 @@
+     for (u32 i = 0; i < n_targets; i++) handles[i] = g.surfaces[targets[i]].handle;
+     g.be->bind_targets(g.be->user, handles, n_targets, depth_handle);
+     g.be->bind_pipeline(g.be->user, pipeline);
+-    if (g.be->set_vs_constant_use) g.be->set_vs_constant_use(g.be->user, vp_used);
+-    g.be->bind_vs_constants(g.be->user, g.vp_cb, ENG_VP_CB_BYTES);
++    if (g.be->bind_vs_constant_parts)
++        g.be->bind_vs_constant_parts(g.be->user, g.rsx.constants, vp_used, xf, ENG_VP_CB_BYTES);
++    else {
++        if (g.be->set_vs_constant_use) g.be->set_vs_constant_use(g.be->user, vp_used);
++        g.be->bind_vs_constants(g.be->user, g.vp_cb, ENG_VP_CB_BYTES);
++    }
+     g.be->bind_ps_constants(g.be->user, g.fp_cb, fp_bytes);
+     g.be->bind_textures(g.be->user, textures, samplers, tex_mask);
+     g.be->bind_vertex_textures(g.be->user, vtextures, vsamplers, vtex_mask);
+--- a/libs/video/rsx_draw_engine.h
++++ b/libs/video/rsx_draw_engine.h
+@@ -187,6 +187,9 @@
+     /* Optional: only the first `used` bytes of the next bind_vs_constants block and its last 32 bytes (the viewport
+      * epilogue) are read by the program, so the rest need not be copied. */
+     void (*set_vs_constant_use)(void* user, u32 used);
++    /* Optional, instead of the two above: the block in its two parts, `used` bytes of constants and the 32-byte epilogue
++     * that ends the block of `bytes`. Both stay unchanged until the draw, so the backend copies them once, in draw(). */
++    void (*bind_vs_constant_parts)(void* user, const void* constants, u32 used, const void* epilogue, u32 bytes);
+     /* Optional: memory that persists across frames and that draw() can read in place (the converted-vertex cache).
+      * A pointer from persist_alloc passed to draw() as vertices or indices is bound without a copy. NULL when
+      * there is no room; persist_free may be called while a submitted frame still reads the block. */
+--- a/libs/video/rsx_vulkan_backend.c
++++ b/libs/video/rsx_vulkan_backend.c
+@@ -4041,7 +4041,9 @@
+     u32          scratch_w, scratch_h;
+     u32          pipeline;
+     u32          vs_bytes, ps_bytes;
+-    u32          vs_used;        /* set_vs_constant_use: bytes of the block the program reads, 0 = all */
++    u32          vs_used;        /* bytes of the constants the program reads */
++    const void*  vs_head;        /* the constants themselves and the epilogue, until the draw copies them */
++    u8           vs_tail[32];
+     u32          tex[RSX_BE_MAX_TEXTURES];
+     rsx_be_sampler_desc samp[RSX_BE_MAX_TEXTURES];
+     u32          tex_mask;
+@@ -4618,31 +4620,21 @@
+ 
+ /* Legacy draws write the shared UBO. Batched draws retain ordinary CPU
+  * constants here and snapshot them into a private upload before recording. */
+-/* The block is the 512 program constants then the 32-byte viewport epilogue. When the program reads fewer constants
+- * (set_vs_constant_use), only those and the epilogue are copied; the rest of the destination is never read. */
+-static void vk_eng_set_vs_constant_use(void* user, u32 used) { (void)user; s_e2.vs_used = used; }
+-static void vk_eng_copy_vs_constants(u8* dst, const u8* src, u32 bytes)
+-{
+-    const u32 used = s_e2.vs_used;
+-    if (!used || bytes < 32u || used >= bytes - 32u) { memcpy(dst, src, bytes); return; }
+-    memcpy(dst, src, used);
+-    memcpy(dst + bytes - 32u, src + bytes - 32u, 32u);
+-}
+-static void vk_eng_bind_vs_constants(void* user, const void* data, u32 bytes)
++/* Both parts are only remembered here and copied once, straight into the draw's buffer (vk_eng_put_vs_constants). */
++static void vk_eng_bind_vs_constant_parts(void* user, const void* constants, u32 used, const void* epilogue, u32 bytes)
+ {
+     (void)user;
+-    if (!s_g.on || !data) { s_e2.vs_bytes = 0; return; }
+-    const u32 cap = (u32)s_g.ps_off;
+-    if (bytes > cap) { bytes = cap; if (!(s_e2.warned & 2u)) { VK_LOG("engine: VS constants truncated\n"); s_e2.warned |= 2u; } }
+-    u8* dst = NULL;
+-    if (vk_batch_enabled()) {
+-        if (!s_batch_constants) s_batch_constants = calloc(1, (size_t)s_g.ubo.size);
+-        if (!s_batch_constants) { s_e2.vs_bytes = 0; return; }
+-        dst = s_batch_constants;
+-    } else dst = (u8*)s_g.ubo.ptr;
+-    vk_eng_copy_vs_constants(dst, (const u8*)data, bytes);
++    s_e2.vs_bytes = 0;
++    if (!s_g.on || !constants || !epilogue || bytes < 32u || bytes > (u32)s_g.ps_off || used > bytes - 32u) return;
++    s_e2.vs_head = constants; s_e2.vs_used = used; memcpy(s_e2.vs_tail, epilogue, 32u);
+     s_e2.vs_bytes = bytes;
+ }
++static void vk_eng_put_vs_constants(u8* dst)
++{
++    if (!s_e2.vs_bytes) return;
++    memcpy(dst, s_e2.vs_head, s_e2.vs_used);
++    memcpy(dst + s_e2.vs_bytes - 32u, s_e2.vs_tail, 32u);
++}
+ static void vk_eng_bind_ps_constants(void* user, const void* data, u32 bytes)
+ {
+     (void)user;
+@@ -5076,10 +5068,11 @@
+         slot = &s_draw_slot[s_cur_set * VK_DRAW_BATCH_SIZE + slot_index];
+         if (vk_draw_slot_prepare(slot, v_pooled?0:vbytes, i_pooled?0:ibytes)) return;
+         if (!s_batch_constants) return;
+-        vk_eng_copy_vs_constants((u8*)slot->constants.ptr, s_batch_constants, s_e2.vs_bytes);
++        vk_eng_put_vs_constants((u8*)slot->constants.ptr);
+         memcpy((u8*)slot->constants.ptr + s_g.ps_off,
+                s_batch_constants + s_g.ps_off, s_e2.ps_bytes);
+     } else {
++        vk_eng_put_vs_constants((u8*)s_g.ubo.ptr);
+         if (!v_pooled && vk_ensure_vertex_buffer(vbytes)) return;
+         if (ibytes && !i_pooled && vk_eng_ensure_indices(ibytes)) return;
+     }
+@@ -5218,8 +5211,7 @@
+     .pipeline_release     = vk_eng_pipeline_release,
+     .bind_targets         = vk_eng_bind_targets,
+     .bind_pipeline        = vk_eng_bind_pipeline,
+-    .bind_vs_constants    = vk_eng_bind_vs_constants,
+-    .set_vs_constant_use  = vk_eng_set_vs_constant_use,
++    .bind_vs_constant_parts = vk_eng_bind_vs_constant_parts,
+     .persist_alloc        = vk_eng_pool_alloc,
+     .persist_free         = vk_eng_pool_free,
+     .bind_ps_constants    = vk_eng_bind_ps_constants,
+--- a/runtime/spu/spu_lifted_job.h
++++ b/runtime/spu/spu_lifted_job.h
+@@ -19,6 +19,12 @@
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++/* getenv walks the whole environment; these are asked thousands of times a second, and nothing changes them after the
++ * start. One pointer, so a second thread sees either the sentinel or the answer. */
++#ifndef PS3_ENV_ONCE
++#define PS3_ENV_ONCE(name) __extension__({ static const char* volatile env_; static char env_unread_; const char* e_ = env_; \
++    if (!e_) { e_ = getenv(name); env_ = e_ ? e_ : &env_unread_; } else if (e_ == &env_unread_) e_ = NULL; e_; })
++#endif
+ 
+ typedef void (*spu_lifted_entry_fn)(spu_context*);
+ /* Guest RAM base, for decoding a raw SPU thread's argument block. */
+@@ -289,7 +295,7 @@
+         }
+     }
+     #undef _LB
+-    if (taskset_ctx && getenv("SPURS_TASKSET_TRACE")) {
++    if (taskset_ctx && PS3_ENV_ONCE("SPURS_TASKSET_TRACE")) {
+         fprintf(stderr, "[taskset] run image=%d r3=%08X %08X %08X %08X "
+                 "r4=%08X %08X %08X %08X\n", image_id,
+                 ctx->gpr[3]._u32[0], ctx->gpr[3]._u32[1], ctx->gpr[3]._u32[2], ctx->gpr[3]._u32[3],
+@@ -299,7 +305,7 @@
+     int _halted = 0;
+     { extern int spu_run_with_halt(void (*)(spu_context*), spu_context*);
+       _halted = spu_run_with_halt(entry, ctx); }               /* run with halt pad   */
+-    if (taskset_ctx && getenv("SPURS_TASKSET_TRACE")) {
++    if (taskset_ctx && PS3_ENV_ONCE("SPURS_TASKSET_TRACE")) {
+         fprintf(stderr, "[taskset] returned image=%d halted=%d status=0x%X "
+                 "pc=0x%05X stop=0x%X r3=%08X r0=%08X\n",
+                 image_id, _halted, (unsigned)ctx->status,
+@@ -310,7 +316,7 @@
+      * outbound word leaves the PPU blocked in sys_event_queue_receive forever,
+      * and the difference between "parked at its idle poll" and "fell over after
+      * three instructions" is invisible without this. */
+-    if (opts && getenv("SPU_WORKER_TRACE")) {
++    if (opts && PS3_ENV_ONCE("SPU_WORKER_TRACE")) {
+         fprintf(stderr, "[worker] spu=0x%X halted=%d steps=%llu status=0x%X pc=0x%05X "
+                 "inmbox(n=%u) outmbox(n=%u v=0x%08X) outintr(n=%u v=0x%08X)\n",
+                 ctx->spu_id, _halted, (unsigned long long)ctx->steps, (unsigned)ctx->status,
+--- a/runtime/spu/spu_workload.c
++++ b/runtime/spu/spu_workload.c
+@@ -21,6 +21,12 @@
+ #if defined(__SSE__)
+ #include <xmmintrin.h>
+ #endif
++/* getenv walks the whole environment; these are asked thousands of times a second, and nothing changes them after the
++ * start. One pointer, so a second thread sees either the sentinel or the answer. */
++#ifndef PS3_ENV_ONCE
++#define PS3_ENV_ONCE(name) __extension__({ static const char* volatile env_; static char env_unread_; const char* e_ = env_; \
++    if (!e_) { e_ = getenv(name); env_ = e_ ? e_ : &env_unread_; } else if (e_ == &env_unread_) e_ = NULL; e_; })
++#endif
+ 
+ /* SPU single precision has no denormals (they read and write as zero). Host denormals also cost tens of cycles
+  * per operation, and filters in the audio jobs decay into them. MXCSR is per thread, so every thread that runs SPU
+@@ -747,7 +753,7 @@
+              * timing bug, fix = defer/re-dispatch on signal); if it still loops on
+              * a null base, the buffer is never filled (=> an audio HLE gap). */
+             if (j->image_id != 22) {
+-                const char* d = getenv("LBP_TASK_DELAY");
++                const char* d = PS3_ENV_ONCE("LBP_TASK_DELAY");
+                 if (d && *d) {
+ #ifdef _WIN32
+                     Sleep((unsigned)(atoi(d) * 1000));
+@@ -764,7 +770,7 @@
+              * Planting it makes the mixer read the real FMOD control block
+              * (0x0094F5xx) and the EventFlag handshake completes. Default ON;
+              * LBP_NO_TASKSET restores the old direct-dispatch for comparison. */
+-            if (j->image_id != 22 && !getenv("LBP_NO_TASKSET")) {
++            if (j->image_id != 22 && !PS3_ENV_ONCE("LBP_NO_TASKSET")) {
+                 extern uint64_t spurs_pm_build_context(uint8_t*, uint32_t, uint32_t, uint32_t, uint32_t);
+                 /* Use the taskset+taskid captured for THIS job at dispatch (not the
+                  * globals, which the next CreateTask clobbers -- the race that made
+@@ -820,7 +826,7 @@
+                     }
+                     fflush(stderr);
+                 }
+-                if (getenv("LBP_REAL_POLICY") && j->taskset_ea) {
++                if (PS3_ENV_ONCE("LBP_REAL_POLICY") && j->taskset_ea) {
+                     extern int spurs_run_taskset_policy_probe(uint32_t,uint32_t,uint32_t,
+                                                               uint64_t,uint32_t,uint8_t*,uint32_t);
+                     /* spurs EA from the taskset header lo32 @ +0x64 (be64 @0x60). */
+@@ -852,7 +858,7 @@
+                      * (not green) the policy's fuller ctx is the fix (H1); if still
+                      * green, the frame-output gate is Bink-layer (H2). Keeps the
+                      * build_context 0x100 kernel ctx (moduleId "TK") intact. */
+-                    if (getenv("LBP_POLICY_CTX")) {
++                    if (PS3_ENV_ONCE("LBP_POLICY_CTX")) {
+                         memcpy(ls + 0x2700, real2700, sizeof real2700);
+                         fprintf(stderr, "[real-pm] OVERLAID policy ctx onto binkspu LS 0x2700 (LBP_POLICY_CTX)\n");
+                     }
+@@ -909,7 +915,7 @@
+              * ends. A reference dump from real hardware is a full local store,
+              * so the only way to ask "what ELSE is different" -- rather than
+              * checking one guessed word at a time -- is to diff all 256 KB. */
+-            { const char* pfx = getenv("SPU_LS_DUMP");
++            { const char* pfx = PS3_ENV_ONCE("SPU_LS_DUMP");
+               if (pfx) { char path[512];
+                   snprintf(path, sizeof path, "%s_img%d.bin", pfx, j->image_id);
+                   FILE* f = fopen(path, "wb");
+@@ -1483,7 +1489,7 @@
+      * forever. A task ENTERING WAIT_SIGNAL has by definition drained all work
+      * dispatched to it, so advancing the active lanes to the published ticket
+      * here is semantically the PM's bookkeeping, batched. Validation gate. */
+-    if (getenv("LBP_SYNC_ACK")) {
++    if (PS3_ENV_ONCE("LBP_SYNC_ACK")) {
+         extern uint32_t g_barrier_sync_watch;
+         uint32_t b = g_barrier_sync_watch;
+         if (b) {
+@@ -1513,7 +1519,7 @@
+      * kernel resumed the task with "no pending work" -- lets it run its post-wait
+      * path (complete its loop / set completion flags) instead of hanging. 0/unset
+      * keeps the block-forever behaviour. Reversible, opt-in. */
+-    unsigned drain = 0; { const char* e = getenv("LBP_WS_DRAIN"); if (e) { drain = (unsigned)atoi(e); if (!drain) drain = 1; } }
++    unsigned drain = 0; { const char* e = PS3_ENV_ONCE("LBP_WS_DRAIN"); if (e) { drain = (unsigned)atoi(e); if (!drain) drain = 1; } }
+     int drained = 0;
+     /* Release the global SPU-serial lock while parked so another SPU task can
+      * run (and possibly signal us); re-acquired before returning to resume. */
+@@ -1577,7 +1583,7 @@
+                     (spu_task_cpu_us() - cpu0) * 100.0 / (double)(now - t_report));
+ #if defined(__linux__) && defined(__x86_64__)
+             {   static int s_prof_owner_set; static _Thread_local int t_prof_owner;
+-                const char* pf = getenv("SPU_TASK_PROF");
++                const char* pf = PS3_ENV_ONCE("SPU_TASK_PROF");
+                 if (pf && !s_prof_owner_set && n * 1e6 / (double)(now - t_report) > 50) { s_prof_owner_set = 1; t_prof_owner = 1; spu_prof_start(); }
+                 else if (pf && t_prof_owner) spu_prof_write(pf);
+             }
+--- a/runtime/syscalls/sys_cond.c
++++ b/runtime/syscalls/sys_cond.c
+@@ -10,6 +10,12 @@
+ #include <string.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++/* getenv walks the whole environment; these are asked thousands of times a second, and nothing changes them after the
++ * start. One pointer, so a second thread sees either the sentinel or the answer. */
++#ifndef PS3_ENV_ONCE
++#define PS3_ENV_ONCE(name) __extension__({ static const char* volatile env_; static char env_unread_; const char* e_ = env_; \
++    if (!e_) { e_ = getenv(name); env_ = e_ ? e_ : &env_unread_; } else if (e_ == &env_unread_) e_ = NULL; e_; })
++#endif
+ 
+ extern uint8_t* vm_base;
+ static uint32_t cond_guest_be32(uint32_t ea)
+@@ -131,7 +137,7 @@
+     uint64_t timeout = LV2_ARG_U64(ctx, 1);
+     /* Opt-in guest stack probe for a condition wait. The native host backtrace
+      * only sees this syscall wrapper; this names the actual PPU caller chain. */
+-    if (getenv("PS3_COND_WAITBT")) {
++    if (PS3_ENV_ONCE("PS3_COND_WAITBT")) {
+         static int probe_count = 0;
+         if (probe_count++ < 16) {
+             char tag[64];
+@@ -171,7 +177,7 @@
+         }
+     }
+     /* Preserve upstream's opt-in wait diagnostics across the waiter rewrite. */
+-    const char* peek = getenv("PS3_COND_PEEK");
++    const char* peek = PS3_ENV_ONCE("PS3_COND_PEEK");
+     if (peek) {
+         uint32_t ea = (uint32_t)strtoul(peek, NULL, 16);
+         if (ea) {
+@@ -182,9 +188,9 @@
+                     ea, value, value, LV2_ARG_U32(ctx, 0));
+         }
+     }
+-    const char* spurious = getenv("PS3_COND_SPURIOUS_MS");
++    const char* spurious = PS3_ENV_ONCE("PS3_COND_SPURIOUS_MS");
+     long probe_ms = spurious ? atol(spurious) : 0;
+-    const char* spurious_id_env = getenv("PS3_COND_SPURIOUS_ID");
++    const char* spurious_id_env = PS3_ENV_ONCE("PS3_COND_SPURIOUS_ID");
+     long spurious_id = spurious_id_env ? atol(spurious_id_env) : 0;
+     if (probe_ms > 0 && !timeout && (!spurious_id || spurious_id == (long)LV2_ARG_U32(ctx, 0)))
+         timeout = (uint64_t)probe_ms * 1000;
+@@ -267,7 +273,7 @@
+     /* Broadcast the host CV: only selected records return to the guest.
+      * Waking an arbitrary host waiter could leave the selected one asleep. */
+     if (selected) cond_wake(c);
+-    if (getenv("PS3_COND_SIGNAL_TRACE") && id <= 4) {
++    if (PS3_ENV_ONCE("PS3_COND_SIGNAL_TRACE") && id <= 4) {
+         static unsigned traces[5];
+         if (traces[id]++ < 16)
+             fprintf(stderr, "[cond-signal-probe] id=%u all=%d waiting=%u selected=%d\n",

@@ -115,6 +115,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-vector-int.diff
         # On-screen panels are written to graphics memory once and never read back from it.
         git apply --whitespace=nowarn ../../patches/ps3recomp-panel-upload.diff
+        git apply --whitespace=nowarn ../../patches/ps3recomp-draw-copies.diff
+        git apply --whitespace=nowarn ../../patches/ps3recomp-spu-pending-pointer.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
