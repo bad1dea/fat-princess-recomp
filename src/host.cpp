@@ -1109,7 +1109,6 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
 #else
         if (fp_backend_pump_messages() != 0 || fp::settings_quit_requested()) std::exit(0);
 #endif
-#ifdef FP_DEBUG_MENU
         // FP_AB_SCALE=0.6667 draws at that scale in every other minute of the clock, to compare the power of the two in one run.
         static const float ab_scale=[] {const char*e=std::getenv("FP_AB_SCALE");return e?(float)std::atof(e):0.f;}();
         if (ab_scale>0.f) {
@@ -1120,7 +1119,6 @@ extern "C" unsigned long fp_run_frame_clock(void (*present)(void)) {
                 std::fprintf(stderr,"[fp-ab] scale %.4f\n",side?1.f:ab_scale);
             }
         }
-#endif
         auto inactive=[] {
 #if defined(__APPLE__) && TARGET_OS_IOS
             return g_backgrounded.load() || !fp_ios_is_active();
