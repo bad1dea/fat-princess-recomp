@@ -1,0 +1,46 @@
+diff --git a/runtime/spu/spu_helpers.h b/runtime/spu/spu_helpers.h
+index 874af2a7..c747d60f 100644
+--- a/runtime/spu/spu_helpers.h
++++ b/runtime/spu/spu_helpers.h
+@@ -1036,9 +1036,38 @@ SPU__X_INLINE u128 spu__x_native_fix(__m128i r, int* ok) {
+     *ok = _mm_testz_si128(big, big) & SPU__RZ;
+     return spu__x_st(_mm_andnot_si128(_mm_cmpeq_epi32(e, _mm_setzero_si128()), r));
+ }
+-static __attribute__((noinline, cold)) u128 spu__x_fa_slow(u128 a, u128 b, uint32_t negb) { return spu__x_fa(a, b, negb); }
+-static __attribute__((noinline, cold)) u128 spu__x_fm_slow(u128 a, u128 b) { return spu__x_fm(a, b); }
+-static __attribute__((noinline, cold)) u128 spu__x_fma_slow(u128 a, u128 b, u128 c, uint32_t negp, uint32_t negc) { return spu__x_fma(a, b, c, negp, negc); }
++/* The extended range, four lanes at once. A double holds every SPU single exactly (biased exponent 255 included), a
++ * product of two has 48 bits, and in round-toward-zero mode the one rounding of a double operation truncates the exact
++ * result to 53 bits, so cutting that to 24 bits is the exact result truncated: no lane needs the integer path. */
++SPU__X_INLINE __m256d spu__x_widen(__m128i x) {
++    const __m256i u = _mm256_cvtepu32_epi64(x);
++    const __m256i mag = _mm256_and_si256(u, _mm256_set1_epi64x(0x7FFFFFFF));
++    const __m256i d = _mm256_or_si256(_mm256_slli_epi64(_mm256_srli_epi64(u, 31), 63),
++        _mm256_add_epi64(_mm256_slli_epi64(mag, 29), _mm256_set1_epi64x(896ll << 52)));
++    return _mm256_castsi256_pd(_mm256_and_si256(d, _mm256_cmpgt_epi64(mag, _mm256_set1_epi64x(0x7FFFFF))));   /* exponent 0 is zero */
++}
++SPU__X_INLINE u128 spu__x_narrow(__m256d v) {
++    const __m256i u = _mm256_castpd_si256(v), mag = _mm256_and_si256(u, _mm256_set1_epi64x(0x7FFFFFFFFFFFFFFFll));
++    const __m256i big = _mm256_cmpgt_epi64(mag, _mm256_set1_epi64x((1152ll << 52) - 1));    /* 2^129 and up: Smax */
++    const __m256i ok = _mm256_cmpgt_epi64(mag, _mm256_set1_epi64x((897ll << 52) - 1));      /* below 2^-126: +0 */
++    __m256i r = _mm256_srli_epi64(_mm256_sub_epi64(mag, _mm256_set1_epi64x(896ll << 52)), 29);
++    r = _mm256_blendv_epi8(r, _mm256_set1_epi64x(0x7FFFFFFF), big);
++    r = _mm256_and_si256(_mm256_or_si256(r, _mm256_slli_epi64(_mm256_srli_epi64(u, 63), 31)), ok);
++    return spu__x_st(_mm256_castsi256_si128(_mm256_permutevar8x32_epi32(r, _mm256_setr_epi32(0, 2, 4, 6, 0, 2, 4, 6))));
++}
++static __attribute__((noinline, cold)) u128 spu__x_fa_slow(u128 a, u128 b, uint32_t negb) {
++    if (!SPU__RZ) return spu__x_fa(a, b, negb);
++    return spu__x_narrow(_mm256_add_pd(spu__x_widen(spu__x_ld(a)), spu__x_widen(_mm_xor_si128(spu__x_ld(b), _mm_set1_epi32((int)negb)))));
++}
++static __attribute__((noinline, cold)) u128 spu__x_fm_slow(u128 a, u128 b) {
++    if (!SPU__RZ) return spu__x_fm(a, b);
++    return spu__x_narrow(_mm256_mul_pd(spu__x_widen(spu__x_ld(a)), spu__x_widen(spu__x_ld(b))));
++}
++static __attribute__((noinline, cold)) u128 spu__x_fma_slow(u128 a, u128 b, u128 c, uint32_t negp, uint32_t negc) {
++    if (!SPU__RZ) return spu__x_fma(a, b, c, negp, negc);
++    return spu__x_narrow(_mm256_fmadd_pd(spu__x_widen(_mm_xor_si128(spu__x_ld(a), _mm_set1_epi32((int)negp))),
++        spu__x_widen(spu__x_ld(b)), spu__x_widen(_mm_xor_si128(spu__x_ld(c), _mm_set1_epi32((int)negc)))));
++}
+ SPU__X_INLINE u128 spu__n_fa(u128 a, u128 b, uint32_t negb) {
+     const __m128i x = spu__x_ld(a), y = _mm_xor_si128(spu__x_ld(b), _mm_set1_epi32((int)negb));
+     int ok; const u128 r = spu__x_native_fix(_mm_castps_si128(_mm_add_ps(_mm_castsi128_ps(x), _mm_castsi128_ps(y))), &ok);

@@ -109,6 +109,12 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-spurs-idle.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-hot-paths.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-windows-job-threads.diff
+        # SPU singles of the top exponent in double precision instead of one lane at a time in integers.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-spu-wide-singles.diff
+        # SPU integer, logic, compare and permute ops as vector instructions; most of the sound mixer's time went there.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-spu-vector-int.diff
+        # On-screen panels are written to graphics memory once and never read back from it.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-panel-upload.diff
     - name: Decrypt lifted sources
       shell: bash
       env:
