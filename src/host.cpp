@@ -31,6 +31,14 @@ struct fp_touch_state { uint32_t buttons; int32_t lx, ly, rx, ry; };
 #include <ctime>
 #include <filesystem>
 
+#ifdef _WIN32
+// Windows 10 1803 and later can sleep for a fraction of a millisecond; before that a short sleep takes a whole timer tick.
+bool fp_host_short_sleeps() {
+    HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+    if (t) CloseHandle(t);
+    return t != nullptr;
+}
+#endif
 namespace {
 std::atomic<unsigned> g_resume_serial{0};
 std::atomic<double> g_pace_hz{60.0};          // rate the game is released and presented at

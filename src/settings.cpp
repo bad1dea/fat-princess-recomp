@@ -60,6 +60,9 @@ extern "C" int g_voice_enabled, g_voice_volume, g_voice_mic_gain, g_voice_ptt;
 extern "C" volatile int g_fp_pad_blocked;
 
 extern "C" uint8_t* vm_base;   // the guest arena
+#ifdef _WIN32
+bool fp_host_short_sleeps();   // host.cpp
+#endif
 namespace {
 enum class Kind { Toggle, Choice, Text, Secret, Key, Action, Command, Submenu, Runtime };
 
@@ -804,6 +807,14 @@ void export_environment() {
     // Phones keep the game's own 200 and 500 us: looking more often doubled the wake-ups and the pictures were as steady.
 #else
     set("PS3_USLEEP_POLL", "0030DAF0:50,002C2FAC:50");
+#endif
+#ifdef _WIN32
+    // Two waits that spun, a hand-off to an SPU job and the game's sleeps under a millisecond, were 15% of the processor
+    // time of a match. They sleep instead, where Windows can sleep that briefly.
+    if (fp_host_short_sleeps()) {
+        set("FP_QUEUE_SPIN_US", "50");
+        set("PS3_USLEEP_SPIN_US", "0");
+    }
 #endif
     if (Item* i = find("fps_cap")) if (i->value != "AUTO") set("FP_FPS_CAP", i->value == "UNLIMITED" ? "0" : i->value);
     set("FP_STATS", find("stats")->value!="OFF" ? "1" : "0");
