@@ -19,19 +19,19 @@ BLOCK = MARK + r'''
 #ifdef __cplusplus
 extern "C" {
 #endif
-extern int s_coh_armed;
 extern unsigned char s_coh_bitmap[];
 extern uint32_t g_vm_store_gate;   /* zero: no store diagnostic, unchecked VM size, no watch, no null sweep (ppu_loader.cpp) */
 #ifdef __cplusplus
 }
 #endif
-/* The same conditions as vm_store_plain in the runtime: one gate word, the mapped range, the SPU reservation bitmap. */
+/* The same conditions as vm_store_plain in the runtime: one gate word and one bitmap, which marks the lines an SPU has
+ * reserved and, set once at the start, the null page and the raw-SPU windows. */
 static inline int vm_store_fast_ok(uint32_t ea, uint32_t n)
 {
     (void)n;
-    return __builtin_expect(!g_vm_store_gate, 1) && ea - 0x10000u < 0xDFFF0000u &&
-           !(s_coh_armed && ((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u));
+    return __builtin_expect(!g_vm_store_gate && !((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u), 1);
 }
+typedef uint16_t __attribute__((aligned(1))) fp_st16u; typedef uint32_t __attribute__((aligned(1))) fp_st32u; typedef uint64_t __attribute__((aligned(1))) fp_st64u;
 static inline void vm_write8_inl(uint64_t a, uint8_t v)
 {
     const uint32_t ea = (uint32_t)a;
@@ -42,8 +42,7 @@ static inline void vm_write16_inl(uint64_t a, uint16_t v)
 {
     const uint32_t ea = (uint32_t)a;
     if (vm_store_fast_ok(ea, 2)) {
-        const uint16_t b = __builtin_bswap16(v);
-        if (!(ea & 1u)) __atomic_store_n((uint16_t*)(vm_base_c() + ea), b, __ATOMIC_RELAXED); else memcpy(vm_base_c() + ea, &b, 2);
+        *(volatile fp_st16u*)(vm_base_c() + ea) = __builtin_bswap16(v);
         return;
     }
     vm_write16(a, v);
@@ -52,8 +51,7 @@ static inline void vm_write32_inl(uint64_t a, uint32_t v)
 {
     const uint32_t ea = (uint32_t)a;
     if (vm_store_fast_ok(ea, 4)) {
-        const uint32_t b = __builtin_bswap32(v);
-        if (!(ea & 3u)) __atomic_store_n((uint32_t*)(vm_base_c() + ea), b, __ATOMIC_RELAXED); else memcpy(vm_base_c() + ea, &b, 4);
+        *(volatile fp_st32u*)(vm_base_c() + ea) = __builtin_bswap32(v);
         return;
     }
     vm_write32(a, v);
@@ -62,8 +60,7 @@ static inline void vm_write64_inl(uint64_t a, uint64_t v)
 {
     const uint32_t ea = (uint32_t)a;
     if (vm_store_fast_ok(ea, 8)) {
-        const uint64_t b = __builtin_bswap64(v);
-        if (!(ea & 7u)) __atomic_store_n((uint64_t*)(vm_base_c() + ea), b, __ATOMIC_RELAXED); else memcpy(vm_base_c() + ea, &b, 8);
+        *(volatile fp_st64u*)(vm_base_c() + ea) = __builtin_bswap64(v);
         return;
     }
     vm_write64(a, v);

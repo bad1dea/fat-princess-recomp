@@ -119,6 +119,7 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-pending-pointer.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-wide-singles-arm.diff
         git apply --whitespace=nowarn ../../patches/ps3recomp-mac-bundled-moltenvk.diff
+        git apply --whitespace=nowarn ../../patches/ps3recomp-store-check.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

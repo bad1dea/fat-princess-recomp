@@ -1,0 +1,46 @@
+--- a/runtime/ppu/ppu_loader.cpp
++++ b/runtime/ppu/ppu_loader.cpp
+@@ -1957,12 +1957,13 @@
+            __builtin_expect(!g_barrier_sync_watch && !g_null_sweep_hi, 1) &&
+            !(s_coh_armed && ((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u));
+ }
+-/* The hot form: the gate stands for the first four conditions. */
++/* The hot form: the gate stands for the first four conditions, and the port marks the null page and the raw-SPU windows in the
++ * reservation bitmap before the first guest instruction (src/vm_cache.cpp), so one bitmap test covers the rest. */
++typedef uint16_t __attribute__((aligned(1))) vm_st16u; typedef uint32_t __attribute__((aligned(1))) vm_st32u; typedef uint64_t __attribute__((aligned(1))) vm_st64u;
+ static inline __attribute__((always_inline)) int vm_store_plain(uint32_t ea, uint32_t n)
+ {
+     (void)n;
+-    return __builtin_expect(!g_vm_store_gate, 1) && ea - 0x10000u < 0xDFFF0000u &&
+-           !(s_coh_armed && ((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u));
++    return __builtin_expect(!g_vm_store_gate && !((s_coh_bitmap[ea >> 10] >> ((ea >> 7) & 7)) & 1u), 1);
+ }
+ static inline void vm_store_gate_refresh(void)
+ {
+@@ -1994,7 +1995,7 @@
+     v = __builtin_bswap16(v); VM_WRITE_COH(a, &v, 2); }
+ /* Hot path: small enough to be a leaf; everything unusual is a tail call into the slow body above. */
+ void vm_write16(uint64_t a, uint16_t v) {
+-    if (__builtin_expect(vm_store_plain((uint32_t)a, 2), 1)) { const uint16_t b = __builtin_bswap16(v); if (!((uint32_t)a & 1u)) __atomic_store_n((uint16_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED); else memcpy(vm_base + (uint32_t)a, &b, 2); return; }
++    if (__builtin_expect(vm_store_plain((uint32_t)a, 2), 1)) { *(volatile vm_st16u*)(vm_base + (uint32_t)a) = __builtin_bswap16(v); return; }
+     vm_write16_slow(a, v);
+ }
+ 
+@@ -2020,7 +2021,7 @@
+       if (spu_raw_is_reg((uint32_t)a)) spu_raw_reg_store((uint32_t)a, _v, 4); } }
+ /* Hot path: small enough to be a leaf; everything unusual is a tail call into the slow body above. */
+ void vm_write32(uint64_t a, uint32_t v) {
+-    if (__builtin_expect(vm_store_plain((uint32_t)a, 4), 1)) { const uint32_t b = __builtin_bswap32(v); if (!((uint32_t)a & 3u)) __atomic_store_n((uint32_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED); else memcpy(vm_base + (uint32_t)a, &b, 4); return; }
++    if (__builtin_expect(vm_store_plain((uint32_t)a, 4), 1)) { *(volatile vm_st32u*)(vm_base + (uint32_t)a) = __builtin_bswap32(v); return; }
+     vm_write32_slow(a, v);
+ }
+ 
+@@ -2043,7 +2044,7 @@
+     v = __builtin_bswap64(v); VM_WRITE_COH(a, &v, 8); }
+ /* Hot path: small enough to be a leaf; everything unusual is a tail call into the slow body above. */
+ void vm_write64(uint64_t a, uint64_t v) {
+-    if (__builtin_expect(vm_store_plain((uint32_t)a, 8), 1)) { const uint64_t b = __builtin_bswap64(v); if (!((uint32_t)a & 7u)) __atomic_store_n((uint64_t*)(vm_base + (uint32_t)a), b, __ATOMIC_RELAXED); else memcpy(vm_base + (uint32_t)a, &b, 8); return; }
++    if (__builtin_expect(vm_store_plain((uint32_t)a, 8), 1)) { *(volatile vm_st64u*)(vm_base + (uint32_t)a) = __builtin_bswap64(v); return; }
+     vm_write64_slow(a, v);
+ }
+ 
