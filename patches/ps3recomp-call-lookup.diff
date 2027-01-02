@@ -1,0 +1,108 @@
+--- a/runtime/ppu/ppu_hle.cpp
++++ b/runtime/ppu/ppu_hle.cpp
+@@ -33,8 +33,20 @@
+ static ps3_nid_table  g_hle_nids;
+ static int            g_hle_inited = 0;
+ 
++/* Where a NID was found last, by its low bits: the two tables are searched front to back, which took most of a call's own
++ * time. NID in the high half, place in the low half (HLE_IN_CTX + index, or index + 1); 0 = empty. Only hits are kept, and
++ * a registration empties it: a context handler added later goes before the generic one. */
++#define HLE_PLACES 1024u
++#define HLE_IN_CTX 0x10000u
++static uint64_t g_hle_places[HLE_PLACES];
++static void hle_places_clear(void)
++{
++    for (uint32_t i = 0; i < HLE_PLACES; i++) __atomic_store_n(&g_hle_places[i], 0, __ATOMIC_RELAXED);
++}
++
+ extern "C" void ps3_hle_register(uint32_t nid, const char* name, void* handler)
+ {
++    hle_places_clear();
+     if (!g_hle_inited) { ps3_nid_table_init(&g_hle_nids, g_hle_storage, HLE_NID_CAP); g_hle_inited = 1; }
+     ps3_nid_table_add(&g_hle_nids, nid, name, handler);
+ }
+@@ -51,6 +63,7 @@
+ 
+ extern "C" void ps3_hle_register_ctx(uint32_t nid, const char* name, hle_ctx_fn fn)
+ {
++    hle_places_clear();
+     if (g_ctx_count < HLE_CTX_CAP) {
+         g_ctx[g_ctx_count].nid = nid; g_ctx[g_ctx_count].fn = fn;
+         g_ctx[g_ctx_count].name = name ? name : "?";   /* named in the milestone log */
+@@ -58,6 +71,23 @@
+     }
+ }
+ 
++/* Place of a NID's handler as kept in g_hle_places, 0 when there is none. */
++static uint32_t hle_place(uint32_t nid)
++{
++    uint64_t* const slot = &g_hle_places[nid % HLE_PLACES];
++    const uint64_t v = __atomic_load_n(slot, __ATOMIC_RELAXED);
++    if ((uint32_t)(v >> 32) == nid && (uint32_t)v) return (uint32_t)v;
++    uint32_t at = 0;
++    for (uint32_t i = 0; i < g_ctx_count && !at; i++)
++        if (g_ctx[i].nid == nid) at = HLE_IN_CTX + i;
++    if (!at && g_hle_inited) {
++        const ps3_nid_entry* e = ps3_nid_table_find(&g_hle_nids, nid);
++        if (e) at = (uint32_t)(e - g_hle_storage) + 1;
++    }
++    if (at) __atomic_store_n(slot, (uint64_t)nid << 32 | at, __ATOMIC_RELAXED);
++    return at;
++}
++
+ /* Is this NID implemented here? Lets a host boot harness that owns its own
+  * import table decide, per import, whether to dispatch into these libraries or
+  * fall back to its own stub -- without calling ps3_hle_call and getting an
+@@ -620,8 +650,9 @@
+         }
+     }
+ 
+-    for (uint32_t i = 0; i < g_ctx_count; i++)
+-        if (g_ctx[i].nid == nid) {
++    const uint32_t place = hle_place(nid);
++    if (place >= HLE_IN_CTX) {
++            const uint32_t i = place - HLE_IN_CTX;
+             ps3_msf("hle:%s", g_ctx[i].name);
+             /* Record the name here too. This loop dispatches every
+              * ps3_hle_register_ctx handler -- which is the whole sysPrxForUser
+@@ -642,7 +673,7 @@
+             return;
+         }
+ 
+-    ps3_nid_entry* e = g_hle_inited ? ps3_nid_table_find(&g_hle_nids, nid) : nullptr;
++    ps3_nid_entry* e = place ? &g_hle_storage[place - 1] : nullptr;
+     if (!e || !e->handler) {
+         /* Recorded before the diagnostic paths below, several of which return
+          * early. An import moving between resolved and unresolved is exactly the
+--- a/runtime/spu/spu_drain.c
++++ b/runtime/spu/spu_drain.c
+@@ -70,8 +70,10 @@
+     if (!on) g_spu_hop_hist = 0;
+     return s_step_diag = on;
+ }
+-static void spu_task_launch_check_diag(spu_context* ctx, void* fn);
+-void spu_task_launch_check(spu_context* ctx, void* fn)
++/* Out of line, and the check itself inline in the drain loop: with the two in one function every step saved and restored
++ * registers for the traces. */
++static __attribute__((noinline, cold)) void spu_task_launch_check_diag(spu_context* ctx, void* fn);
++static inline __attribute__((always_inline)) void step_check(spu_context* ctx, void* fn)
+ {
+     const int diag = s_step_diag < 0 ? step_diag_resolve() : s_step_diag;
+     /* The full path also handles the one thing that matters here: a job that branched to LS 0 is complete. */
+@@ -81,6 +83,7 @@
+     if (__builtin_expect((g_spu_stack_reset_map >> ((ctx->pc >> 2) & 63)) & 1, 0)) spu_check_stack_reset(ctx, (void (*)(spu_context*))fn);
+     ctx->steps++;
+ }
++void spu_task_launch_check(spu_context* ctx, void* fn) { step_check(ctx, fn); }
+ static void spu_task_launch_check_diag(spu_context* ctx, void* fn)
+ {
+     if (__builtin_expect(g_spu_hop_hist < 0, 0)) g_spu_hop_hist = getenv("SPU_HOPHIST") ? 1 : 0;
+@@ -444,7 +447,7 @@
+             g_spu_trampoline_fn = 0;
+             ctx->drain_ret_pc = return_pc & SPU_LS_MASK;   /* re-set: a nested drain changed it */
+             if (__builtin_expect(g_yz_lockstep_on != 0, 0)) yz_lockstep_tick(ctx);
+-            spu_task_launch_check(ctx, (void*)fn);
++            step_check(ctx, (void*)fn);
+             if (ctx->int_enable && (ctx->event_status & ctx->event_mask)) {
+                 void (*vf)(spu_context*) = spu_take_interrupt(ctx, fn);
+                 if (!ctx->int_enable) {   /* taken (a take clears the enable; a deferral leaves it) */
