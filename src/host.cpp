@@ -1297,7 +1297,9 @@ void prof_handler(int, siginfo_t*, void* uc) {
 void prof_start() {
     const char* path = std::getenv("FP_PROF");
     if (!path || !*path || prof_samples) return;
-    prof_gate_on = std::getenv("FP_PROF_SLOW") != nullptr;
+    const char* slow = std::getenv("FP_PROF_SLOW");   // 0 = every frame (a whole match), written out less often
+    prof_gate_on = slow && std::strcmp(slow, "0") != 0;
+    const int write_every = slow && !prof_gate_on ? 120 : 15;
     prof_samples = static_cast<ProfSample*>(calloc(prof_capacity, sizeof(ProfSample)));
 #if defined(__APPLE__) && defined(__aarch64__)
     prof_callers = static_cast<ProfSample*>(calloc(prof_capacity, sizeof(ProfSample)));
@@ -1309,14 +1311,14 @@ void prof_start() {
     itimerval timer{{0, 1000}, {0, 1000}};
     setitimer(ITIMER_PROF, &timer, nullptr);
     std::string out = path;
-    std::thread([out] {
+    std::thread([out, write_every] {
 #if defined(__APPLE__)
         std::unordered_set<uint64_t> mapped_pcs;
         std::vector<std::string> mapped_symbols;
         size_t mapped_samples = 0;
 #endif
         for (;;) {
-            std::this_thread::sleep_for(std::chrono::seconds(15));
+            std::this_thread::sleep_for(std::chrono::seconds(write_every));
             const size_t n = std::min(prof_count.load(), prof_capacity);
             std::string tmp = out + ".tmp";
             if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
