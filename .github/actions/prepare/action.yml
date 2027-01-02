@@ -105,6 +105,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-lean.diff
         # SPU tasks are loaded straight into the context they run on: one 256 KB clear instead of two clears and two copies.
         git apply --whitespace=nowarn ../../patches/ps3recomp-spu-job-ls.diff
+        # The SPURS scheduler sleeps while no workload exists, instead of looking every millisecond.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-spurs-idle.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

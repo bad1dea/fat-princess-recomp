@@ -1,0 +1,23 @@
+--- a/libs/spurs/cellSpurs.c
++++ b/libs/spurs/cellSpurs.c
+@@ -1742,13 +1742,19 @@
+ {
+     struct SpursInst* si = (struct SpursInst*)p;
+     int disabled = getenv("PS3_NO_SPURS_PM") != NULL;
++    /* The guest raises ready counts and signals by plain stores, so a live workload is looked at every millisecond. Without
++     * one there is nothing to find: adding a workload wakes this thread (spurs_api_unlock). */
++    int any = 1;
+     AcquireSRWLockExclusive(&si->lock);
+     while (!si->stopping) {
+-        SleepConditionVariableSRW(&si->wake, &si->lock, 1, 0);
++        SleepConditionVariableSRW(&si->wake, &si->lock, any ? 1 : 100, 0);
+         if (si->stopping) break;
+         if (disabled) continue;
+         u32 ea = si->ea;
+         AcquireSRWLockExclusive(&s_workload_registry_lock);
++        any = 0;
++        for (u32 i = 0; i < CELL_SPURS_MAX_WORKLOAD; i++)
++            if (s_workloads[i].in_use && s_workloads[i].spurs_ea == ea) { any = 1; break; }
+         si->pass_no++;
+         u32 enabled = vm_read32(ea + SPURS_WKL_ENABLED);
+         for (u32 sn = 0; sn < si->nspus; sn++) {
