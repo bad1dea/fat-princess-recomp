@@ -1,0 +1,58 @@
+--- a/runtime/spu/spu_helpers.h
++++ b/runtime/spu/spu_helpers.h
+@@ -881,18 +881,44 @@
+     *r = vbicq_u32(*r, vceqzq_u32(e));
+     return vcleq_u32(e, vdupq_n_u32(253));
+ }
++/* The extended range, four lanes at once, as spu__x_widen/narrow on x86: a double holds every SPU single exactly, and in
++ * round-toward-zero mode its one rounding truncates, so cutting the result to 24 bits is the exact result truncated. */
++SPU__NV_INLINE float64x2_t spu__nv_widen(uint32x2_t x) {
++    const uint32x2_t mag = vand_u32(x, vdup_n_u32(0x7FFFFFFFu));
++    const uint64x2_t d = vorrq_u64(vshlq_n_u64(vmovl_u32(vshr_n_u32(x, 31)), 63), vaddq_u64(vshll_n_u32(mag, 29), vdupq_n_u64(896ull << 52)));
++    return vreinterpretq_f64_u64(vandq_u64(d, vcgtq_u64(vmovl_u32(mag), vdupq_n_u64(0x7FFFFFu))));   /* exponent 0 is zero */
++}
++SPU__NV_INLINE uint32x2_t spu__nv_narrow(float64x2_t v) {
++    const uint64x2_t u = vreinterpretq_u64_f64(v), mag = vandq_u64(u, vdupq_n_u64(0x7FFFFFFFFFFFFFFFull));
++    const uint64x2_t big = vcgeq_u64(mag, vdupq_n_u64(1152ull << 52));                               /* 2^129 and up: Smax */
++    const uint64x2_t ok = vcgeq_u64(mag, vdupq_n_u64(897ull << 52));                                 /* below 2^-126: +0 */
++    const uint64x2_t r = vbslq_u64(big, vdupq_n_u64(0x7FFFFFFFu), vshrq_n_u64(vsubq_u64(mag, vdupq_n_u64(896ull << 52)), 29));
++    return vmovn_u64(vandq_u64(vorrq_u64(r, vshlq_n_u64(vshrq_n_u64(u, 63), 31)), ok));
++}
++SPU__NV_SLOW uint32x4_t spu__nv_wide_fa(uint32x4_t x, uint32x4_t y) {
++    return vcombine_u32(spu__nv_narrow(vaddq_f64(spu__nv_widen(vget_low_u32(x)), spu__nv_widen(vget_low_u32(y)))),
++                        spu__nv_narrow(vaddq_f64(spu__nv_widen(vget_high_u32(x)), spu__nv_widen(vget_high_u32(y)))));
++}
++SPU__NV_SLOW uint32x4_t spu__nv_wide_fm(uint32x4_t x, uint32x4_t y) {
++    return vcombine_u32(spu__nv_narrow(vmulq_f64(spu__nv_widen(vget_low_u32(x)), spu__nv_widen(vget_low_u32(y)))),
++                        spu__nv_narrow(vmulq_f64(spu__nv_widen(vget_high_u32(x)), spu__nv_widen(vget_high_u32(y)))));
++}
++SPU__NV_SLOW uint32x4_t spu__nv_wide_fma(uint32x4_t x, uint32x4_t y, uint32x4_t z) {
++    return vcombine_u32(spu__nv_narrow(vfmaq_f64(spu__nv_widen(vget_low_u32(z)), spu__nv_widen(vget_low_u32(x)), spu__nv_widen(vget_low_u32(y)))),
++                        spu__nv_narrow(vfmaq_f64(spu__nv_widen(vget_high_u32(z)), spu__nv_widen(vget_high_u32(x)), spu__nv_widen(vget_high_u32(y)))));
++}
+ SPU__NV_INLINE u128 spu__nv_rz_fa(u128 a, u128 b, uint32_t negb) {
+     const uint32x4_t x = vld1q_u32(a._u32), yb = vld1q_u32(b._u32), y = veorq_u32(yb, vdupq_n_u32(negb));
+     uint32x4_t r = vreinterpretq_u32_f32(vaddq_f32(vreinterpretq_f32_u32(x), vreinterpretq_f32_u32(y)));
+     const uint32x4_t ok = spu__nv_native(&r);
+-    if (__builtin_expect(!spu__nv_all4(ok), 0)) r = spu__fa_fix(r, ok, x, yb, negb);
++    if (__builtin_expect(!spu__nv_all4(ok), 0)) r = spu__nv_wide_fa(x, y);
+     return spu__nv_u128(r);
+ }
+ SPU__NV_INLINE u128 spu__nv_rz_fm(u128 a, u128 b) {
+     const uint32x4_t x = vld1q_u32(a._u32), y = vld1q_u32(b._u32);
+     uint32x4_t r = vreinterpretq_u32_f32(vmulq_f32(vreinterpretq_f32_u32(x), vreinterpretq_f32_u32(y)));
+     const uint32x4_t ok = spu__nv_native(&r);
+-    if (__builtin_expect(!spu__nv_all4(ok), 0)) r = spu__fm_fix(r, ok, x, y);
++    if (__builtin_expect(!spu__nv_all4(ok), 0)) r = spu__nv_wide_fm(x, y);
+     return spu__nv_u128(r);
+ }
+ SPU__NV_INLINE u128 spu__nv_rz_fma(u128 a, u128 b, u128 c, uint32_t negp, uint32_t negc) {
+@@ -901,7 +927,7 @@
+     const float32x4_t z = vreinterpretq_f32_u32(veorq_u32(zc, vdupq_n_u32(negc)));
+     uint32x4_t r = vreinterpretq_u32_f32(vfmaq_f32(z, x, vreinterpretq_f32_u32(y)));
+     const uint32x4_t ok = spu__nv_native(&r);
+-    if (__builtin_expect(!spu__nv_all4(ok), 0)) r = spu__fma_fix(r, ok, xa, y, zc, negp, negc);
++    if (__builtin_expect(!spu__nv_all4(ok), 0)) r = spu__nv_wide_fma(vreinterpretq_u32_f32(x), y, vreinterpretq_u32_f32(z));
+     return spu__nv_u128(r);
+ }
+ SPU__NV_INLINE u128 spu_fa(u128 a, u128 b) { return SPU__RZ ? spu__nv_rz_fa(a, b, 0) : spu__nv_fa(a, b, 0); }
