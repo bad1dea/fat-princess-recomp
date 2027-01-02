@@ -60,7 +60,21 @@ jobs:
           exe=$(find build/mac -name fp_native -type f -perm -u+x | head -1)
           mkdir -p out && cp "$exe" out/fp_native && strip -S out/fp_native
           if [ "${{ inputs.intel }}" = true ]; then
-            mkdir -p out/lib; for f in sdl2:libSDL2-2.0.0 vulkan-loader:libvulkan.1 molten-vk:libMoltenVK; do cp -L "$(brew --prefix ${f%%:*})/lib/${f##*:}.dylib" out/lib/; done
+            # Every Homebrew library the game uses, and the ones those use, loaded from lib/ next to it. SDL2 is a layer that
+            # opens libSDL3.dylib by name.
+            mkdir -p out/lib; cp -L "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" "$(brew --prefix vulkan-loader)/lib/libvulkan.1.dylib" "$(brew --prefix sdl3)/lib/libSDL3.dylib" out/lib/
+            chmod u+w out/lib/*; again=1
+            while [ $again = 1 ]; do
+              again=0
+              for f in out/fp_native out/lib/*.dylib; do
+                for l in $(otool -L "$f" | awk 'NR>1{print $1}' | grep -E "^($(brew --prefix)|@rpath)/"); do
+                  n=$(basename "$l"); src="$l"; [ -f "$src" ] || src=$(ls "$(brew --prefix)"/opt/*/lib/"$n" 2>/dev/null | head -1)
+                  [ -f "out/lib/$n" ] || { cp -L "$src" "out/lib/$n"; chmod u+w "out/lib/$n"; again=1; }
+                  install_name_tool -change "$l" "@executable_path/lib/$n" "$f"
+                done
+              done
+            done
+            codesign -f -s - out/lib/*.dylib out/fp_native
             otool -L out/fp_native out/lib/*.dylib
           fi
           printf '%s\n' 'Needs the Vulkan loader and MoltenVK: brew install vulkan-loader molten-vk' \

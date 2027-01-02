@@ -26,6 +26,7 @@
 #include <future>
 #include <filesystem>
 #include <string>
+#include <unordered_map>
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
@@ -1807,10 +1808,24 @@ ButtonIcons settings_button_icons() {
 }
 
 int settings_key(const char* button) {
-    std::string id = std::string("key_") + button;
-    Item* i = find(id.c_str());
-    const SDL_Scancode s = i ? SDL_GetScancodeFromName(i->value.c_str()) : SDL_SCANCODE_UNKNOWN;
-    return s == SDL_SCANCODE_UNKNOWN ? 0 : static_cast<int>(s);
+    // Asked for every button each time the window's events are read, hundreds of times a second: the name is looked up
+    // again only when the setting changed. Main thread only; `button` is a literal, so its address identifies it.
+    struct Bound { size_t item; std::string value; int code; };
+    static std::unordered_map<const char*, Bound> seen;
+    auto& items = menu_items();
+    auto at = seen.find(button);
+    if (at == seen.end() || at->second.item >= items.size() || std::strcmp(items[at->second.item].id + 4, button)) {   // the list is sorted once it is complete
+        Item* i = find((std::string("key_") + button).c_str());
+        if (!i) return 0;
+        at = seen.insert_or_assign(button, Bound{static_cast<size_t>(i - items.data()), "", 0}).first;
+    }
+    Bound& k = at->second;
+    const std::string& now = items[k.item].value;
+    if (now != k.value) {
+        k.value = now;
+        k.code = static_cast<int>(SDL_GetScancodeFromName(now.c_str()));   // SDL_SCANCODE_UNKNOWN is 0
+    }
+    return k.code;
 }
 
 // Frames shown per guest frame: 1 off, 2 or 4. The guest then runs at its original 30 Hz and the
