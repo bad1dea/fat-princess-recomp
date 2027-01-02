@@ -196,9 +196,9 @@ extern "C" void fp_ios_prepare(int* argc, char*** argv) {
 #ifdef FP_DEBUG_MENU
         {"RSX_SUBMIT_SUMMARY", "1"},
 #endif
-        // Two threads wait for a flag by sleeping and looking again, 10,000 times a second with the desktop settings. Every
-        // wake-up costs power, so here they look about once a millisecond, and the network thread every 2 ms.
-        {"PS3_USLEEP_POLL", "0030DAF0:500"}, {"PS3_USLEEP_MIN", "002C2FAC:1000,003E0C00:1000,001BD5C0:2000"},
+        // The game's own waits. The desktop settings look four times as often, for smoother frames, which cost wake-ups here;
+        // longer waits than the game's (PS3_USLEEP_MIN) saved no power on an iPad.
+        {"PS3_USLEEP_POLL", "0030DAF0:500,002C2FAC:200"},
         {"PS3RECOMP_VK_FRAME_ASYNC", "1"}, {"RSX_DRAW_BATCH_LIMIT", "192"},
         #ifdef FP_DEBUG_MENU
         {"FP_STALL_PROFILE", "1"}, {"FP_STALL_TRACE", "1"}, {"SPU_TASK_RUN_STATS", "1"},
