@@ -99,6 +99,8 @@ runs:
         git apply --whitespace=nowarn ../../patches/ps3recomp-fs-keep.diff
         # RSX_SCENE_SCALE: draw the 1080p scene at 720p on phones.
         git apply --whitespace=nowarn ../../patches/ps3recomp-scene-scale.diff
+        # PS3_USLEEP_MIN: longer sleeps in known poll loops, for phones.
+        git apply --whitespace=nowarn ../../patches/ps3recomp-usleep-min.diff
     - name: Decrypt lifted sources
       shell: bash
       env:

@@ -1,0 +1,42 @@
+--- a/runtime/syscalls/sys_timer.c
++++ b/runtime/syscalls/sys_timer.c
+@@ -135,6 +135,31 @@
+ }
+ 
+ 
++/* PS3_USLEEP_MIN=<lr>:<us>[,...]: longer sleeps for known poll loops, same form as PS3_USLEEP_POLL and applied after it.
++ * Every wake-up costs a phone power, and a loop that re-checks a flag thousands of times a second gains little from it. */
++static uint64_t usleep_poll_floor(uint32_t lr, uint64_t usec)
++{
++    enum { N = 16 };
++    static int n = -1;
++    static uint32_t site[N], least[N];
++    if (n < 0) {
++        int k = 0;
++        const char* e = getenv("PS3_USLEEP_MIN");
++        while (e && *e && k < N) {
++            char* end;
++            site[k] = (uint32_t)strtoul(e, &end, 16);
++            if (*end != ':') break;
++            least[k] = (uint32_t)strtoul(end + 1, &end, 10);
++            k++;
++            e = *end == ',' ? end + 1 : end;
++        }
++        n = k;
++    }
++    for (int i = 0; i < n; i++)
++        if (site[i] == lr && usec < least[i]) return least[i];
++    return usec;
++}
++
+ #ifdef _WIN32
+ #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+ #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+@@ -169,6 +194,7 @@
+ int64_t sys_timer_usleep(ppu_context* ctx)
+ {
+     uint64_t usec = usleep_poll_cap((uint32_t)ctx->lr, LV2_ARG_U64(ctx, 0));
++    usec = usleep_poll_floor((uint32_t)ctx->lr, usec);
+     { extern unsigned long long ps3_qpc_us(void);
+       static int n=0; if (n++ < 60)
+         fprintf(stderr, "[WAIT] t=%lluus timer_usleep(%llu us) lr=0x%08llX cia=0x%08llX\n", ps3_qpc_us(),
